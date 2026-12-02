@@ -3,8 +3,25 @@
   "version": "0.1.0",
   "description": "Links in pi replies: each real Bead id becomes a terminal link to that Bead on the Beads board.",
   "license": "MIT",
-  "keywords": ["pi-package"],
-  "pi": { "extensions": ["./extensions"] },
-  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
-  "scripts": { "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts" }
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts",
+    "lint": "oxlint ."
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "0.2.0",
+    "@oxlint/plugins": "1.96.0",
+    "oxlint": "1.96.0",
+    "tsrs": "7.1.0-beta.tsrs8"
+  }
 }
