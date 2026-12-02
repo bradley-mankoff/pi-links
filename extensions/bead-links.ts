@@ -20,6 +20,14 @@
  * print mode, which passes the text through, but pi's TUI stripped them, leaving the URL in
  * the conversation (pi-links-gzj). It follows the work Mac's file-links.ts, which links file
  * paths in replies the same way.
+ *
+ * Each `$` before a digit is written `\$` first. The pi version the Factory pins (pi-tui 1.3.0)
+ * reads a `$` with no closing `$` as the start of a formula when the rest of the paragraph has
+ * a bracket or an operator such as `(`, and then draws the rest of the paragraph as raw text,
+ * so a link after a dollar amount shows as markdown (pi-links-eqy). pi-tui 1.7.0 treats a
+ * `$` before a digit as currency, so this escape can go once the Factory's pi is 1.7.0 or
+ * later. A `$` before anything else is left alone: a shell variable such as `$HOME` still
+ * swallows the links after it on 1.7.0, and that belongs to pi upstream.
  */
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -60,13 +68,21 @@ type Board = { repo: string; port: number; ids: Set<string> };
 const boardUrl = (id: string, board: Board): string =>
 	`http://127.0.0.1:${board.port}/#/board?issue=${encodeURIComponent(id)}&workspace=${encodeURIComponent(board.repo)}`;
 
+/** Existing links, autolinks and URLs, which a reply keeps as written. */
+const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
+
+/** A code span, which a reply keeps as written. */
+const CODE_SPAN = /`[^`\n]+`/;
+
 /**
  * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
  * code spans, then a whole word that may be a Bead id. A sentence's trailing dot is not
  * part of the word, so "fac-abc.1." links the id and keeps the dot.
  */
-const KEPT_OR_WORD =
-	/(\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+)|`([^`\n]+)`|(?<![\w.-])([a-z][\w.-]*\w)/gi;
+const KEPT_OR_WORD = new RegExp(
+	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])([a-z][\\w.-]*\\w)`,
+	"gi",
+);
 
 const linkLine = (line: string, board: Board): string =>
 	line.replace(
@@ -77,7 +93,23 @@ const linkLine = (line: string, board: Board): string =>
 				: match,
 	);
 
-/** Every line outside a fenced code block; the fences themselves and their lines are kept. */
+/**
+ * A `$` before a digit, which pi-tui 1.3.0 may read as a formula. Code spans, existing links,
+ * URLs, backslash pairs such as an escaped `\$`, and `$$` match first, so a dollar in them is
+ * left as written.
+ */
+const KEPT_OR_DOLLAR = new RegExp(
+	`(?:${LINK_OR_URL.source}|${CODE_SPAN.source}|\\\\[\\s\\S]|\\$\\$)|(\\$)(?=\\d)`,
+	"gi",
+);
+
+const escapeDollars = (line: string): string =>
+	line.replace(KEPT_OR_DOLLAR, (match, dollar: string | undefined) => (dollar === undefined ? match : "\\$"));
+
+/**
+ * Every line outside a fenced code block, with its dollar amounts escaped and its Bead ids
+ * linked; the fences themselves and their lines are kept.
+ */
 const linkMarkdown = (markdown: string, board: Board): string => {
 	let fence: string | undefined;
 	return markdown
@@ -88,7 +120,7 @@ const linkMarkdown = (markdown: string, board: Board): string => {
 				fence = fence ? undefined : open[1];
 				return line;
 			}
-			return fence ? line : linkLine(line, board);
+			return fence ? line : linkLine(escapeDollars(line), board);
 		})
 		.join("\n");
 };
