@@ -259,7 +259,7 @@ test("the board's port comes from BEADS_BOARD_PORT, and is 3917 without it", asy
 	}
 });
 
-test("only ids that exist in the repo become links; code, existing links and the user's own words stay as they are", async () => {
+test("only ids that exist in the repo become links; a fenced block, a code span with more than an id, existing links and the user's own words stay as they are", async () => {
 	const workspace = makeWorkspace();
 	try {
 		bead(workspace, "fac-abc", "epic");

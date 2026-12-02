@@ -69,6 +69,9 @@ type Board = { repo: string; port: number; ids: Set<string> };
 const boardUrl = (id: string, board: Board): string =>
 	`http://127.0.0.1:${board.port}/#/board?issue=${encodeURIComponent(id)}&workspace=${encodeURIComponent(board.repo)}`;
 
+/** A markdown link to one Bead on the board, drawn as `shown`: the id, or its code span. */
+const linkTo = (shown: string, id: string, board: Board): string => `[${shown}](<${boardUrl(id, board)}>)`;
+
 /** Existing links, autolinks and URLs, which a reply keeps as written. */
 const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
 
@@ -77,7 +80,7 @@ const CODE_SPAN = /`[^`\n]+`/;
 
 /** The shape of a Bead id, which a plain word and a code span's whole content must both match. */
 const ID_SHAPE = "[a-z][\\w.-]*\\w";
-const ID = new RegExp(`^${ID_SHAPE}$`, "i");
+const WHOLE_ID = new RegExp(`^${ID_SHAPE}$`, "i");
 
 /**
  * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
@@ -100,19 +103,17 @@ const linkLine = (line: string, board: Board): string =>
 		(
 			match,
 			kept: string | undefined,
-			code: string | undefined,
+			span: string | undefined,
 			word: string | undefined,
 			offset: number,
 		) => {
 			if (kept !== undefined) return match;
-			if (code !== undefined) {
-				const id = code.slice(1, -1);
+			if (span !== undefined) {
+				const id = span.slice(1, -1);
 				const touched = line[offset - 1] === "`" || line[offset + match.length] === "`";
-				return ID.test(id) && board.ids.has(id) && !touched
-					? `[${code}](<${boardUrl(id, board)}>)`
-					: match;
+				return WHOLE_ID.test(id) && board.ids.has(id) && !touched ? linkTo(span, id, board) : match;
 			}
-			return word && board.ids.has(word) ? `[${word}](<${boardUrl(word, board)}>)` : match;
+			return word && board.ids.has(word) ? linkTo(word, word, board) : match;
 		},
 	);
 
