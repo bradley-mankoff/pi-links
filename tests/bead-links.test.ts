@@ -12,10 +12,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { MarkdownTransformContext, MarkdownTransformer } from "@earendil-works/pi-coding-agent";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -172,6 +173,49 @@ const board = (id: string, repoPath: string, port = 3917): string =>
 /** The markdown link pi's renderer draws as the id alone, clickable. */
 const link = (id: string, repoPath: string, port = 3917): string => `[${id}](<${board(id, repoPath, port)}>)`;
 
+/** The pieces of pi-tui's Markdown component a reply is drawn with. */
+type PiTuiMarkdown = new (
+	text: string,
+	paddingX: number,
+	paddingY: number,
+	theme: object,
+) => { render(width: number): string[] };
+
+/**
+ * pi-tui's Markdown component from the pi this machine runs, the renderer replies are drawn
+ * with. The `pi` on PATH is the one runPi spawns, so the component is the one pi uses; pi-tui
+ * sits beside it in pi-coding-agent's node_modules, where the binary's own path finds it.
+ */
+async function piTuiMarkdown(): Promise<PiTuiMarkdown> {
+	const bin = fs.realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim());
+	const entry = createRequire(bin).resolve("@earendil-works/pi-tui");
+	const tui = (await import(pathToFileURL(entry).href)) as { Markdown: PiTuiMarkdown };
+	return tui.Markdown;
+}
+
+/** A reply drawn by pi-tui's Markdown component, with a theme that leaves every word as it is. */
+async function drawReply(markdown: string): Promise<string> {
+	const Markdown = await piTuiMarkdown();
+	const theme = new Proxy({}, {
+		get: (_theme, style) => (style === "highlightCode" ? undefined : (text: string) => text),
+	});
+	return new Markdown(markdown, 0, 0, theme).render(200).join("\n");
+}
+
+/**
+ * The drawn reply with its colour codes and hyperlink wrappers removed, and the spaces the
+ * renderer pads each line with to its width: the words pi shows.
+ */
+const visibleText = (drawn: string): string =>
+	drawn
+		.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "")
+		.replace(/\x1b\[[0-9;]*m/g, "")
+		.replace(/ +$/gm, "");
+
+/** The URL of each hyperlink in a drawn reply, in the order they appear. */
+const hyperlinkTargets = (drawn: string): string[] =>
+	[...drawn.matchAll(/\x1b\]8;;([^\x1b]+)\x1b\\/g)].map((match) => match[1]);
+
 test("a Bead id in an assistant reply becomes a markdown link to that Bead on the board, in the session's repo", async () => {
 	const workspace = makeWorkspace();
 	try {
@@ -276,6 +320,82 @@ test("the model's context holds the reply as written, with no link in it", () =>
 			!requests[1].messages.some((text) => text.includes("](<") || text.includes("\x1b]8;")),
 			"no link reached the model",
 		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a dollar amount before a Bead id is escaped, so pi's renderer does not read the link as part of a formula", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		const rendered = await renderReply(workspace, "Server on the $0 mix, teams only (fac-abc) is waiting.");
+		assert.equal(rendered, `Server on the \\$0 mix, teams only (${link("fac-abc", workspace.dir)}) is waiting.`);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("pi-tui draws the dollar amount and the Bead's link in the same paragraph", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		const reply = await renderReply(workspace, "Server on the $0 mix, teams only (fac-abc) is waiting.");
+		const drawn = await drawReply(reply);
+		assert.equal(visibleText(drawn), "Server on the $0 mix, teams only (fac-abc) is waiting.");
+		assert.deepEqual(hyperlinkTargets(drawn), [board("fac-abc", workspace.dir)]);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a dollar amount on the first line of a paragraph is escaped when the Bead id is on a later line", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		const reply = "Between $5 and $10\na month (fac-abc).";
+		const rendered = await renderReply(workspace, reply);
+		assert.equal(rendered, `Between \\$5 and \\$10\na month (${link("fac-abc", workspace.dir)}).`);
+		assert.deepEqual(hyperlinkTargets(await drawReply(rendered)), [board("fac-abc", workspace.dir)]);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a dollar amount in a code span or a fenced code block is left as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		const reply = ["Run `echo $5` for (fac-abc).", "", "```text", "$5 in a block", "```"].join("\n");
+		assert.equal(
+			await renderReply(workspace, reply),
+			[`Run \`echo $5\` for (${link("fac-abc", workspace.dir)}).`, "", "```text", "$5 in a block", "```"].join("\n"),
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a dollar sign already escaped, a $$, and a $ before a letter are left as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		const reply = "Pay \\$5, see $$y$$, $x$ and $HOME, then (fac-abc).";
+		assert.equal(
+			await renderReply(workspace, reply),
+			`Pay \\$5, see $$y$$, $x$ and $HOME, then (${link("fac-abc", workspace.dir)}).`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a user's message keeps its dollar amounts as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		const reply = "Server on the $0 mix, teams only (fac-abc) is waiting.";
+		assert.equal(await renderReply(workspace, reply, fromTheUser), reply);
 	} finally {
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}
