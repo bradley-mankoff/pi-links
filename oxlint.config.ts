@@ -5,8 +5,9 @@ import { defineConfig } from "oxlint";
  * Lint config for this repo: Cloudflare's preset, plus the six anti-slop rules vendored under
  * tools/oxlint/anti-slop. The preset's env and ignorePatterns are repeated here because Oxlint
  * 1.94+ reads them from the root config only. The ignore list adds this repo's agent and tracker
- * folders, which hold no code to lint, and the vendored plugin, which stays as it was copied from
- * anti-slop so that a lint run does not rewrite it (docs/lint.md).
+ * folders, which hold no code to lint, and the vendored plugin, which stays as anti-slop copied it.
+ * Without that entry the preset reports style findings inside the copy, such as `curly` on bare
+ * `return` bodies, and that code is anti-slop's, not this repo's (docs/lint.md).
  */
 export default defineConfig({
   extends: [cloudflare],

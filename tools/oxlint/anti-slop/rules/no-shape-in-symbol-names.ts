@@ -7,15 +7,15 @@ function containsForbiddenSymbolName(name: string): boolean {
   return name.toLowerCase().includes(FORBIDDEN_SYMBOL_NAME);
 }
 
-/** Return whether an identifier names a statically accessed member owned by another value. */
-function isBorrowedMemberName(node: ESTree.Node): boolean {
+/** Return whether an identifier is the name after a dot in an access such as `value.shape`, which another value owns. */
+function isNonComputedMemberProperty(node: ESTree.Node): boolean {
   const parent = node.parent;
   if (parent === null || parent.type !== "MemberExpression") return false;
   return parent.property === node && parent.computed === false;
 }
 
 /** Ban the case-insensitive substring "shape" in every JavaScript and TypeScript symbol name. */
-export const noForbiddenTermInSymbolNamesRule = defineRule({
+export const noShapeInSymbolNamesRule = defineRule({
   meta: {
     type: "problem",
     docs: {
@@ -29,7 +29,7 @@ export const noForbiddenTermInSymbolNamesRule = defineRule({
   },
   createOnce(context) {
     const reportForbiddenSymbolName = (node: ESTree.Node & { name: string }) => {
-      if (!containsForbiddenSymbolName(node.name) || isBorrowedMemberName(node)) return;
+      if (!containsForbiddenSymbolName(node.name) || isNonComputedMemberProperty(node)) return;
       context.report({
         node,
         messageId: "forbiddenSymbolName",

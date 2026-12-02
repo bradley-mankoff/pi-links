@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Links in pi replies: each real Bead id becomes a terminal link to that Bead on the Beads board.",
   "license": "MIT",
+  "type": "module",
   "keywords": [
     "pi-package"
   ],

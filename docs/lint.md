@@ -57,7 +57,7 @@ agree on every input, so a reader who needs that should compare the rule source.
 
 ## Vendored files
 
-The six rules are copied from anti-slop's `src/` with their relative imports unchanged:
+The six rules are copied from anti-slop's `src/` with their relative imports unchanged, apart from the local edits listed under Updating:
 
 - `rules/`: the six rule files listed above.
 - `shared/scope.ts` and `shared/function-parameters.ts`: helpers that the
@@ -79,9 +79,10 @@ version 1.96.0, matching Oxlint.
   but anti-slop's README says to register the Effect rules only in repos that use Effect.
   Vendoring them here would add policy this repo does not follow. If the Human wants them,
   they can be copied from the same commit and enabled under `anti-slop-effect/`.
-- **The vendored plugin is in `ignorePatterns`.** anti-slop's README says to ignore its
-  vendored copy so that formatting or lint runs do not reformat its code. The copy is
-  loaded as a plugin either way.
+- **The vendored plugin is in `ignorePatterns`.** Without this entry the preset reports
+  style findings inside the copy, such as `curly` on bare `return` bodies in
+  `require-safety-comment-for-type-assertion.ts`. The copy is still loaded as a plugin;
+  only the preset's rules skip it.
 - **Lint scope is the whole repo.** `oxlint .` also covers `tests/` and `extensions/`, which
   the Bead does not ask to change. This means its findings appear in the run output.
 
@@ -90,4 +91,10 @@ version 1.96.0, matching Oxlint.
 To update the preset, change the pin in `package.json` and run `npm install`. Then compare
 the new rule list with the table above. To update the vendored rules, shallow-clone
 anti-slop at the new commit, copy the files again, and record the new commit id at the top
-of this file. Re-check that the preset still covers every row marked "Covered".
+of this file. Copying again overwrites these local edits, so reapply them:
+
+- `rules/no-shape-in-symbol-names.ts` exports `noShapeInSymbolNamesRule`, where the copy
+  exported `noForbiddenTermInSymbolNamesRule`, and `index.ts` imports it under the new name.
+  Its helper is `isNonComputedMemberProperty`, not `isBorrowedMemberName`.
+- `rules/no-module-mocking.ts` checks a computed member name against the `moduleMockMethods`
+  set alone. The copy repeated the three names inline as well. Re-check that the preset still covers every row marked "Covered".
