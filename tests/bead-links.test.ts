@@ -173,6 +173,10 @@ const board = (id: string, repoPath: string, port = 3917): string =>
 /** The markdown link pi's renderer draws as the id alone, clickable. */
 const link = (id: string, repoPath: string, port = 3917): string => `[${id}](<${board(id, repoPath, port)}>)`;
 
+/** The same link around the id's code span, so the id is drawn in code styling and clickable. */
+const codeLink = (id: string, repoPath: string, port = 3917): string =>
+	`[\`${id}\`](<${board(id, repoPath, port)}>)`;
+
 /** The pieces of pi-tui's Markdown component a reply is drawn with. */
 type PiTuiMarkdown = new (
 	text: string,
@@ -216,6 +220,10 @@ const visibleText = (drawn: string): string =>
 const hyperlinkTargets = (drawn: string): string[] =>
 	[...drawn.matchAll(/\x1b\]8;;([^\x1b]+)\x1b\\/g)].map((match) => match[1]);
 
+/** The words each hyperlink in a drawn reply wraps, in the order they appear. */
+const hyperlinkTexts = (drawn: string): string[] =>
+	[...drawn.matchAll(/\x1b\]8;;[^\x1b]+\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\/g)].map((match) => match[1]);
+
 test("a Bead id in an assistant reply becomes a markdown link to that Bead on the board, in the session's repo", async () => {
 	const workspace = makeWorkspace();
 	try {
@@ -251,7 +259,7 @@ test("the board's port comes from BEADS_BOARD_PORT, and is 3917 without it", asy
 	}
 });
 
-test("only ids that exist in the repo become links; code, existing links and the user's own words stay as they are", async () => {
+test("only ids that exist in the repo become links; a fenced block, a code span with more than an id, existing links and the user's own words stay as they are", async () => {
 	const workspace = makeWorkspace();
 	try {
 		bead(workspace, "fac-abc", "epic");
@@ -261,7 +269,7 @@ test("only ids that exist in the repo become links; code, existing links and the
 			"",
 			"fac-abc.9, beads-ui and file-links are not Beads.",
 			"",
-			"`fac-abc.1` in a code span stays plain.",
+			"`bd show fac-abc.1` in a code span stays plain.",
 			"",
 			"```text",
 			"fac-abc.1",
@@ -431,6 +439,112 @@ test("a user's message keeps its dollar amounts as written", async () => {
 		bead(workspace, "fac-abc");
 		const reply = "Server on the $0 mix, teams only (fac-abc) is waiting.";
 		assert.equal(await renderReply(workspace, reply, fromTheUser), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a code span holding only a known Bead id becomes a link to that Bead, with the id kept in code", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		assert.equal(
+			await renderReply(workspace, "The Bead `fac-abc` is next."),
+			`The Bead ${codeLink("fac-abc", workspace.dir)} is next.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("pi-tui draws a code span holding only a known Bead id as a link whose text is the id", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const drawn = await drawReply(await renderReply(workspace, "The Bead `fac-abc` is next."));
+		assert.equal(visibleText(drawn), "The Bead fac-abc is next.");
+		assert.deepEqual(hyperlinkTexts(drawn), ["fac-abc"]);
+		assert.deepEqual(hyperlinkTargets(drawn), [board("fac-abc", workspace.dir)]);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a code span holding a known Bead id with a .N suffix is linked as it would be in plain text", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		bead(workspace, "fac-abc.1");
+		assert.equal(
+			await renderReply(workspace, "The Bead `fac-abc.1` is next."),
+			`The Bead ${codeLink("fac-abc.1", workspace.dir)} is next.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a code span holding more than a Bead id stays as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const reply = "Run `bd show fac-abc` or `fac-abc.md`.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a code span holding a string that is not a known Bead id stays as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const reply = "The Bead `fac-zzz` is next.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a known Bead id inside a fenced code block stays as written, even alone on its line", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const reply = ["```text", "`fac-abc`", "```"].join("\n");
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a code span holding a known Bead id that is already inside a markdown link is not linked twice", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const reply = `See [\`fac-abc\`](<${board("fac-abc", workspace.dir)}>).`;
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a user's code span holding only a known Bead id stays as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const reply = "The Bead `fac-abc` is next.";
+		assert.equal(await renderReply(workspace, reply, fromTheUser), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a known Bead id inside a longer run of backticks stays as written, so the link never lands in the run's delimiters", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc", "epic");
+		const reply = "Quote ``fac-abc`` as is.";
+		assert.equal(await renderReply(workspace, reply), reply);
 	} finally {
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}
