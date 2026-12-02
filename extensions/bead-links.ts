@@ -38,18 +38,20 @@ const DEFAULT_PORT = 3917;
 /** The board's port: `BEADS_BOARD_PORT` when it holds a usable port, and 3917 otherwise. */
 const boardPort = (): number => {
 	const value = Number((process.env.BEADS_BOARD_PORT ?? "").trim());
-	return Number.isInteger(value) && value > 0 && value < 65536 ? value : DEFAULT_PORT;
+
+	return Number.isInteger(value) && value > 0 && value < 65_536 ? value : DEFAULT_PORT;
 };
 
 /** The ids the session's repo holds, or undefined when bd could not be asked. */
-const listIds = (cwd: string): Promise<string[] | undefined> =>
+const listIds = (cwd: string): Promise<Array<string> | undefined> =>
 	new Promise((resolve) =>
 		execFile(
 			"bd",
 			["list", "--all", "--brief", "--json", "--limit", "0"],
 			{ cwd, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 },
 			(err, stdout) => {
-				if (err) return resolve(undefined);
+				if (err) {return resolve(undefined);}
+
 				try {
 					const rows = JSON.parse(stdout) as Array<{ id?: unknown }>;
 					resolve(rows.flatMap((row) => (typeof row.id === "string" ? [row.id] : [])));
@@ -79,7 +81,7 @@ const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
 const CODE_SPAN = /`[^`\n]+`/;
 
 /** The shape of a Bead id, which a plain word and a code span's whole content must both match. */
-const ID_SHAPE = "[a-z][\\w.-]*\\w";
+const ID_SHAPE = String.raw`[a-z][\w.-]*\w`;
 const WHOLE_ID = new RegExp(`^${ID_SHAPE}$`, "i");
 
 /**
@@ -98,7 +100,7 @@ const KEPT_OR_WORD = new RegExp(
  * ``fac-abc``, is kept, so the link never lands inside a longer run of backticks.
  */
 const linkLine = (line: string, board: Board): string =>
-	line.replace(
+	line.replaceAll(
 		KEPT_OR_WORD,
 		(
 			match,
@@ -107,12 +109,15 @@ const linkLine = (line: string, board: Board): string =>
 			word: string | undefined,
 			offset: number,
 		) => {
-			if (kept !== undefined) return match;
+			if (kept !== undefined) {return match;}
+
 			if (span !== undefined) {
 				const id = span.slice(1, -1);
 				const touched = line[offset - 1] === "`" || line[offset + match.length] === "`";
+
 				return WHOLE_ID.test(id) && board.ids.has(id) && !touched ? linkTo(span, id, board) : match;
 			}
+
 			return word && board.ids.has(word) ? linkTo(word, word, board) : match;
 		},
 	);
@@ -128,7 +133,7 @@ const KEPT_OR_DOLLAR = new RegExp(
 );
 
 const escapeDollars = (line: string): string =>
-	line.replace(KEPT_OR_DOLLAR, (match, dollar: string | undefined) => (dollar === undefined ? match : "\\$"));
+	line.replaceAll(KEPT_OR_DOLLAR, (match, dollar: string | undefined) => (dollar === undefined ? match : String.raw`\$`));
 
 /**
  * Every line outside a fenced code block, with its dollar amounts escaped and its Bead ids
@@ -136,14 +141,18 @@ const escapeDollars = (line: string): string =>
  */
 const linkMarkdown = (markdown: string, board: Board): string => {
 	let fence: string | undefined;
+
 	return markdown
 		.split("\n")
 		.map((line) => {
 			const open = /^\s*(`{3,}|~{3,})/.exec(line);
+
 			if (open && (!fence || open[1].startsWith(fence))) {
 				fence = fence ? undefined : open[1];
+
 				return line;
 			}
+
 			return fence ? line : linkLine(escapeDollars(line), board);
 		})
 		.join("\n");
@@ -154,7 +163,8 @@ export default function beadLinks(pi: ExtensionAPI): void {
 
 	const refresh = async (cwd: string): Promise<void> => {
 		const listed = await listIds(cwd);
-		if (listed) board.ids = new Set(listed);
+
+		if (listed) {board.ids = new Set(listed);}
 	};
 
 	pi.on("session_start", async (_event, ctx) => {

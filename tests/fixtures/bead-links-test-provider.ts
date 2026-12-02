@@ -12,13 +12,8 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-	createAssistantMessageEventStream,
-	type Api,
-	type AssistantMessage,
-	type Model,
-	type SimpleStreamOptions,
-} from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 const api = "bead-links-test";
 const log = process.env.BEAD_LINKS_TEST_LOG ?? "/dev/null";
@@ -30,7 +25,7 @@ const model = (id: string) => ({
 	id,
 	name: id,
 	reasoning: false,
-	input: ["text"] as ("text" | "image")[],
+	input: ["text"] as Array<"text" | "image">,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
@@ -59,15 +54,17 @@ export default function beadLinksTestProvider(pi: ExtensionAPI): void {
 		appendFileSync(
 			log,
 			`${JSON.stringify({
-				messages: ((context as { messages?: unknown[] }).messages ?? []).map(textOf),
+				messages: ((context as { messages?: Array<unknown> }).messages ?? []).map(textOf),
 			})}\n`,
 		);
+
 		if (firstRequest && createId) {
 			firstRequest = false;
 			execFileSync("bd", ["create", `Bead ${createId}`, "--id", createId, "--type", "task", "--quiet"], {
 				stdio: "ignore",
 			});
 		}
+
 		const stream = createAssistantMessageEventStream();
 		const answer = message(requested, reply);
 		queueMicrotask(() => {
@@ -77,6 +74,7 @@ export default function beadLinksTestProvider(pi: ExtensionAPI): void {
 			stream.push({ type: "text_end", contentIndex: 0, content: reply, partial: answer });
 			stream.push({ type: "done", reason: "stop", message: answer });
 		});
+
 		return stream;
 	};
 
@@ -92,14 +90,20 @@ export default function beadLinksTestProvider(pi: ExtensionAPI): void {
 
 /** The text a message carries (copied from pi-flows, so this fixture stands alone). */
 const textOf = (message: unknown): string => {
-	if (typeof message !== "object" || message === null) return "";
+	if (typeof message !== "object" || message === null) {return "";}
+
 	const { content } = message as { content?: unknown };
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
+
+	if (typeof content === "string") {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) return [];
+			if (typeof part !== "object" || part === null) {return [];}
+
 			const { type, text } = part as { type?: unknown; text?: unknown };
+
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
 		.join("\n");
