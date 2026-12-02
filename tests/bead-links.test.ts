@@ -362,28 +362,63 @@ test("a dollar amount on the first line of a paragraph is escaped when the Bead 
 	}
 });
 
-test("a dollar amount in a code span or a fenced code block is left as written", async () => {
+test("a dollar amount in a code span is left as written", async () => {
 	const workspace = makeWorkspace();
 	try {
 		bead(workspace, "fac-abc");
-		const reply = ["Run `echo $5` for (fac-abc).", "", "```text", "$5 in a block", "```"].join("\n");
 		assert.equal(
-			await renderReply(workspace, reply),
-			[`Run \`echo $5\` for (${link("fac-abc", workspace.dir)}).`, "", "```text", "$5 in a block", "```"].join("\n"),
+			await renderReply(workspace, "Run `echo $5` for (fac-abc)."),
+			`Run \`echo $5\` for (${link("fac-abc", workspace.dir)}).`,
 		);
 	} finally {
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}
 });
 
-test("a dollar sign already escaped, a $$, and a $ before a letter are left as written", async () => {
+test("a dollar amount in a fenced code block is left as written", async () => {
 	const workspace = makeWorkspace();
 	try {
 		bead(workspace, "fac-abc");
-		const reply = "Pay \\$5, see $$y$$, $x$ and $HOME, then (fac-abc).";
+		const reply = ["```text", "$5 in a block", "```"].join("\n");
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a dollar sign already escaped is not escaped twice", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
 		assert.equal(
-			await renderReply(workspace, reply),
-			`Pay \\$5, see $$y$$, $x$ and $HOME, then (${link("fac-abc", workspace.dir)}).`,
+			await renderReply(workspace, "Pay \\$5, then (fac-abc)."),
+			`Pay \\$5, then (${link("fac-abc", workspace.dir)}).`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a $$ is left as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		assert.equal(
+			await renderReply(workspace, "See $$y$$, then (fac-abc)."),
+			`See $$y$$, then (${link("fac-abc", workspace.dir)}).`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a $ before a letter, such as $x$ or $HOME, is left as written", async () => {
+	const workspace = makeWorkspace();
+	try {
+		bead(workspace, "fac-abc");
+		assert.equal(
+			await renderReply(workspace, "Set $x$ or $HOME, then (fac-abc)."),
+			`Set $x$ or $HOME, then (${link("fac-abc", workspace.dir)}).`,
 		);
 	} finally {
 		fs.rmSync(workspace.dir, { recursive: true, force: true });

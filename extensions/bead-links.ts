@@ -68,13 +68,21 @@ type Board = { repo: string; port: number; ids: Set<string> };
 const boardUrl = (id: string, board: Board): string =>
 	`http://127.0.0.1:${board.port}/#/board?issue=${encodeURIComponent(id)}&workspace=${encodeURIComponent(board.repo)}`;
 
+/** Existing links, autolinks and URLs, which a reply keeps as written. */
+const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
+
+/** A code span, which a reply keeps as written. */
+const CODE_SPAN = /`[^`\n]+`/;
+
 /**
  * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
  * code spans, then a whole word that may be a Bead id. A sentence's trailing dot is not
  * part of the word, so "fac-abc.1." links the id and keeps the dot.
  */
-const KEPT_OR_WORD =
-	/(\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+)|`([^`\n]+)`|(?<![\w.-])([a-z][\w.-]*\w)/gi;
+const KEPT_OR_WORD = new RegExp(
+	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])([a-z][\\w.-]*\\w)`,
+	"gi",
+);
 
 const linkLine = (line: string, board: Board): string =>
 	line.replace(
@@ -90,11 +98,13 @@ const linkLine = (line: string, board: Board): string =>
  * URLs, backslash pairs such as an escaped `\$`, and `$$` match first, so a dollar in them is
  * left as written.
  */
-const DOLLAR_BEFORE_DIGIT =
-	/(?:\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+|`[^`\n]+`|\\[\s\S]|\$\$)|(\$)(?=\d)/gi;
+const KEPT_OR_DOLLAR = new RegExp(
+	`(?:${LINK_OR_URL.source}|${CODE_SPAN.source}|\\\\[\\s\\S]|\\$\\$)|(\\$)(?=\\d)`,
+	"gi",
+);
 
 const escapeDollars = (line: string): string =>
-	line.replace(DOLLAR_BEFORE_DIGIT, (match, dollar: string | undefined) => (dollar === undefined ? match : "\\$"));
+	line.replace(KEPT_OR_DOLLAR, (match, dollar: string | undefined) => (dollar === undefined ? match : "\\$"));
 
 /**
  * Every line outside a fenced code block, with its dollar amounts escaped and its Bead ids
