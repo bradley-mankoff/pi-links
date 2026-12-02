@@ -11,8 +11,9 @@
  * ids with `bd list --all --brief --json --limit 0` at session start and again after each
  * turn, so a word that looks like an id, such as beads-ui, stays plain. The limit is 0
  * because bd's default answer is the first 50 Beads, and a project with more would leave
- * its later ids plain. Fenced code blocks, code spans and existing links and URLs are left
- * as they are.
+ * its later ids plain. Fenced code blocks, existing links and URLs are left as they are. A
+ * code span is left as it is too, unless it holds only a known id: that id is linked with its
+ * code styling kept, so `fac-abc` in backticks becomes a clickable `fac-abc`.
  *
  * The link is a markdown link `[<id>](<url>)` handed to pi through its markdown transformer,
  * so pi's renderer draws the id alone, clickable, and the reply text pi keeps for the model
@@ -71,8 +72,12 @@ const boardUrl = (id: string, board: Board): string =>
 /** Existing links, autolinks and URLs, which a reply keeps as written. */
 const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
 
-/** A code span, which a reply keeps as written. */
+/** A code span: a reply keeps it as written, except one holding only a known id. */
 const CODE_SPAN = /`[^`\n]+`/;
+
+/** The shape of a Bead id, which a plain word and a code span's whole content must both match. */
+const ID_SHAPE = "[a-z][\\w.-]*\\w";
+const ID = new RegExp(`^${ID_SHAPE}$`, "i");
 
 /**
  * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
@@ -80,17 +85,35 @@ const CODE_SPAN = /`[^`\n]+`/;
  * part of the word, so "fac-abc.1." links the id and keeps the dot.
  */
 const KEPT_OR_WORD = new RegExp(
-	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])([a-z][\\w.-]*\\w)`,
+	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])(${ID_SHAPE})`,
 	"gi",
 );
 
+/**
+ * Replaces one match of KEPT_OR_WORD. A code span holding only a known id becomes a link around
+ * the span, `[`fac-abc`](<url>)`. A span with a backtick touching it, such as the inner pair of
+ * ``fac-abc``, is kept, so the link never lands inside a longer run of backticks.
+ */
 const linkLine = (line: string, board: Board): string =>
 	line.replace(
 		KEPT_OR_WORD,
-		(match, kept: string | undefined, code: string | undefined, word: string | undefined) =>
-			kept === undefined && code === undefined && word && board.ids.has(word)
-				? `[${word}](<${boardUrl(word, board)}>)`
-				: match,
+		(
+			match,
+			kept: string | undefined,
+			code: string | undefined,
+			word: string | undefined,
+			offset: number,
+		) => {
+			if (kept !== undefined) return match;
+			if (code !== undefined) {
+				const id = code.slice(1, -1);
+				const touched = line[offset - 1] === "`" || line[offset + match.length] === "`";
+				return ID.test(id) && board.ids.has(id) && !touched
+					? `[${code}](<${boardUrl(id, board)}>)`
+					: match;
+			}
+			return word && board.ids.has(word) ? `[${word}](<${boardUrl(word, board)}>)` : match;
+		},
 	);
 
 /**
