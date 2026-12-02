@@ -42,9 +42,17 @@ const boardPort = (): number => {
 	return Number.isInteger(value) && value > 0 && value < 65_536 ? value : DEFAULT_PORT;
 };
 
+/** A bd list row that may hold a Bead id. */
+type BeadRow = { id: unknown };
+
+/** Whether a bd list row holds a Bead id slot. */
+function isBeadRow(value: unknown): value is BeadRow {
+	return typeof value === "object" && value !== null && "id" in value;
+}
+
 /** The ids the session's repo holds, or undefined when bd could not be asked. */
 const listIds = (cwd: string): Promise<Array<string> | undefined> =>
-	new Promise((resolve) =>
+	new Promise((resolve) => {
 		execFile(
 			"bd",
 			["list", "--all", "--brief", "--json", "--limit", "0"],
@@ -53,14 +61,25 @@ const listIds = (cwd: string): Promise<Array<string> | undefined> =>
 				if (err) {return resolve(undefined);}
 
 				try {
-					const rows = JSON.parse(stdout) as Array<{ id?: unknown }>;
-					resolve(rows.flatMap((row) => (typeof row.id === "string" ? [row.id] : [])));
+					const parsed: unknown = JSON.parse(stdout);
+
+					if (!Array.isArray(parsed)) {return resolve(undefined);}
+
+					resolve(
+						parsed.flatMap((row) => {
+							if (!isBeadRow(row)) {return [];}
+
+							const id: unknown = row.id;
+
+							return typeof id === "string" ? [id] : [];
+						}),
+					);
 				} catch {
 					resolve(undefined);
 				}
 			},
-		),
-	);
+		);
+	});
 
 /**
  * Where a reply's links point, and the words that may become one: the session's repo, the
@@ -80,9 +99,9 @@ const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
 /** A code span: a reply keeps it as written, except one holding only a known id. */
 const CODE_SPAN = /`[^`\n]+`/;
 
-/** The shape of a Bead id, which a plain word and a code span's whole content must both match. */
-const ID_SHAPE = String.raw`[a-z][\w.-]*\w`;
-const WHOLE_ID = new RegExp(`^${ID_SHAPE}$`, "i");
+/** The pattern of a Bead id, which a plain word and a code span's whole content must both match. */
+const ID_PATTERN = String.raw`[a-z][\w.-]*\w`;
+const WHOLE_ID = new RegExp(`^${ID_PATTERN}$`, "i");
 
 /**
  * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
@@ -90,7 +109,7 @@ const WHOLE_ID = new RegExp(`^${ID_SHAPE}$`, "i");
  * part of the word, so "fac-abc.1." links the id and keeps the dot.
  */
 const KEPT_OR_WORD = new RegExp(
-	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])(${ID_SHAPE})`,
+	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])(${ID_PATTERN})`,
 	"gi",
 );
 

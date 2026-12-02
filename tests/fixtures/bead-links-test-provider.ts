@@ -11,9 +11,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Message, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 
 const api = "bead-links-test";
 const log = process.env.BEAD_LINKS_TEST_LOG ?? "/dev/null";
@@ -21,11 +21,11 @@ const reply = process.env.BEAD_LINKS_TEST_REPLY ?? "answered";
 const createId = process.env.BEAD_LINKS_TEST_CREATE ?? "";
 let firstRequest = true;
 
-const model = (id: string) => ({
+const model = (id: string): ProviderModelConfig => ({
 	id,
 	name: id,
 	reasoning: false,
-	input: ["text"] as Array<"text" | "image">,
+	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
@@ -49,50 +49,9 @@ const message = (requested: Model<Api>, text: string): AssistantMessage => ({
 	timestamp: Date.now(),
 });
 
-export default function beadLinksTestProvider(pi: ExtensionAPI): void {
-	const streamSimple = (requested: Model<Api>, context: unknown, _options?: SimpleStreamOptions) => {
-		appendFileSync(
-			log,
-			`${JSON.stringify({
-				messages: ((context as { messages?: Array<unknown> }).messages ?? []).map(textOf),
-			})}\n`,
-		);
-
-		if (firstRequest && createId) {
-			firstRequest = false;
-			execFileSync("bd", ["create", `Bead ${createId}`, "--id", createId, "--type", "task", "--quiet"], {
-				stdio: "ignore",
-			});
-		}
-
-		const stream = createAssistantMessageEventStream();
-		const answer = message(requested, reply);
-		queueMicrotask(() => {
-			stream.push({ type: "start", partial: answer });
-			stream.push({ type: "text_start", contentIndex: 0, partial: answer });
-			stream.push({ type: "text_delta", contentIndex: 0, delta: reply, partial: answer });
-			stream.push({ type: "text_end", contentIndex: 0, content: reply, partial: answer });
-			stream.push({ type: "done", reason: "stop", message: answer });
-		});
-
-		return stream;
-	};
-
-	pi.registerProvider("bead-links-test", {
-		name: "Bead links test provider",
-		api,
-		apiKey: "test-key",
-		baseUrl: "http://localhost:0",
-		models: [model("reply")],
-		streamSimple,
-	});
-}
-
 /** The text a message carries (copied from pi-flows, so this fixture stands alone). */
-const textOf = (message: unknown): string => {
-	if (typeof message !== "object" || message === null) {return "";}
-
-	const { content } = message as { content?: unknown };
+const textOf = (message: Message): string => {
+	const content = message.content;
 
 	if (typeof content === "string") {return content;}
 
@@ -102,9 +61,48 @@ const textOf = (message: unknown): string => {
 		.flatMap((part) => {
 			if (typeof part !== "object" || part === null) {return [];}
 
-			const { type, text } = part as { type?: unknown; text?: unknown };
+			if (!("type" in part) || part.type !== "text") {return [];}
 
-			return type === "text" && typeof text === "string" ? [text] : [];
+			if (!("text" in part) || typeof part.text !== "string") {return [];}
+
+			return [part.text];
 		})
 		.join("\n");
 };
+
+const streamSimple = (requested: Model<Api>, context: TranscriptContext, _options?: SimpleStreamOptions) => {
+	appendFileSync(
+		log,
+		`${JSON.stringify({ messages: context.messages.map(textOf) })}\n`,
+	);
+
+	if (firstRequest && createId) {
+		firstRequest = false;
+		execFileSync("bd", ["create", `Bead ${createId}`, "--id", createId, "--type", "task", "--quiet"], {
+			stdio: "ignore",
+		});
+	}
+
+	const stream = createAssistantMessageEventStream();
+	const answer = message(requested, reply);
+	queueMicrotask(() => {
+		stream.push({ type: "start", partial: answer });
+		stream.push({ type: "text_start", contentIndex: 0, partial: answer });
+		stream.push({ type: "text_delta", contentIndex: 0, delta: reply, partial: answer });
+		stream.push({ type: "text_end", contentIndex: 0, content: reply, partial: answer });
+		stream.push({ type: "done", reason: "stop", message: answer });
+	});
+
+	return stream;
+};
+
+export default function beadLinksTestProvider(pi: ExtensionAPI): void {
+	pi.registerProvider("bead-links-test", {
+		name: "Bead links test provider",
+		api,
+		apiKey: "test-key",
+		baseUrl: "http://localhost:0",
+		models: [model("reply")],
+		streamSimple,
+	});
+}
