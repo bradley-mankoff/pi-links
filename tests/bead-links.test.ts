@@ -16,10 +16,10 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { MarkdownTransformContext, MarkdownTransformer } from "@earendil-works/pi-coding-agent";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(import.meta.dirname, "..");
 const extension = path.join(repoRoot, "extensions", "bead-links.ts");
 const testProvider = path.join(repoRoot, "tests", "fixtures", "bead-links-test-provider.ts");
 
@@ -27,7 +27,7 @@ const testProvider = path.join(repoRoot, "tests", "fixtures", "bead-links-test-p
 type Workspace = { dir: string; home: string; agentDir: string; log: string };
 
 /** bd in the repo, under the repo's own HOME, as a Project Manager's shell runs it. */
-const bd = (dir: string, home: string, args: string[]): void => {
+const bd = (dir: string, home: string, args: Array<string>): void => {
 	execFileSync("bd", args, {
 		cwd: dir,
 		env: { ...process.env, HOME: home, BD_NON_INTERACTIVE: "1" },
@@ -38,18 +38,20 @@ const bd = (dir: string, home: string, args: string[]): void => {
 let template: string | undefined;
 
 after(() => {
-	if (template) fs.rmSync(template, { recursive: true, force: true });
+	if (template) {fs.rmSync(template, { recursive: true, force: true });}
 });
 
 /** One `bd init`, made once and copied, so each test starts from the same empty repo. */
 function templateRepo(): string {
-	if (template) return template;
+	if (template) {return template;}
+
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bead-links-template-"));
 	const home = path.join(dir, "home");
 	fs.mkdirSync(home, { recursive: true });
 	execFileSync("git", ["init", "-q", dir], { stdio: "pipe" });
 	bd(dir, home, ["init", "--prefix", "fac", "--skip-agents", "--skip-hooks", "--non-interactive", "--quiet"]);
 	template = dir;
+
 	return dir;
 }
 
@@ -61,6 +63,7 @@ function makeWorkspace(): Workspace {
 	const home = path.join(dir, "home");
 	const agentDir = path.join(dir, "pi-agent");
 	fs.mkdirSync(agentDir, { recursive: true });
+
 	return {
 		dir,
 		home,
@@ -90,6 +93,7 @@ type Seam = {
 async function loadExtension(): Promise<Seam> {
 	const handlers = new Map<EventName, (event: unknown, ctx: unknown) => unknown>();
 	let transformer: MarkdownTransformer | undefined;
+
 	const pi = {
 		on(event: EventName, handler: (event: unknown, ctx: unknown) => unknown): void {
 			handlers.set(event, handler);
@@ -98,9 +102,11 @@ async function loadExtension(): Promise<Seam> {
 			transformer = candidate;
 		},
 	};
+
 	const loaded = (await import(extension)) as { default: (pi: unknown) => void };
 	loaded.default(pi);
 	assert.ok(transformer, "the extension registered a markdown transformer");
+
 	return {
 		fire: async (event, cwd) => {
 			const handler = handlers.get(event);
@@ -115,6 +121,7 @@ async function loadExtension(): Promise<Seam> {
 async function startSession(workspace: Workspace): Promise<Seam> {
 	const seam = await loadExtension();
 	await seam.fire("session_start", workspace.dir);
+
 	return seam;
 }
 
@@ -125,15 +132,17 @@ async function renderReply(
 	context: MarkdownTransformContext = assistant,
 ): Promise<string> {
 	const { transform } = await startSession(workspace);
+
 	return transform(markdown, context);
 }
 
 type PiOutput = { status: number | null; stdout: string; stderr: string };
 
 /** A pi session in print mode with the extension, the test provider and the test's reply. */
-function runPi(workspace: Workspace, prompts: string[], reply: string): PiOutput {
+function runPi(workspace: Workspace, prompts: Array<string>, reply: string): PiOutput {
 	const env: NodeJS.ProcessEnv = { ...process.env };
 	delete env.BEADS_BOARD_PORT;
+
 	const result = spawnSync(
 		"pi",
 		[
@@ -163,6 +172,7 @@ function runPi(workspace: Workspace, prompts: string[], reply: string): PiOutput
 			},
 		},
 	);
+
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -183,7 +193,7 @@ type PiTuiMarkdown = new (
 	paddingX: number,
 	paddingY: number,
 	theme: object,
-) => { render(width: number): string[] };
+) => { render(width: number): Array<string> };
 
 /**
  * pi-tui's Markdown component from the pi this machine runs, the renderer replies are drawn
@@ -194,15 +204,18 @@ async function piTuiMarkdown(): Promise<PiTuiMarkdown> {
 	const bin = fs.realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim());
 	const entry = createRequire(bin).resolve("@earendil-works/pi-tui");
 	const tui = (await import(pathToFileURL(entry).href)) as { Markdown: PiTuiMarkdown };
+
 	return tui.Markdown;
 }
 
 /** A reply drawn by pi-tui's Markdown component, with a theme that leaves every word as it is. */
 async function drawReply(markdown: string): Promise<string> {
 	const Markdown = await piTuiMarkdown();
+
 	const theme = new Proxy({}, {
 		get: (_theme, style) => (style === "highlightCode" ? undefined : (text: string) => text),
 	});
+
 	return new Markdown(markdown, 0, 0, theme).render(200).join("\n");
 }
 
@@ -212,20 +225,21 @@ async function drawReply(markdown: string): Promise<string> {
  */
 const visibleText = (drawn: string): string =>
 	drawn
-		.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "")
-		.replace(/\x1b\[[0-9;]*m/g, "")
-		.replace(/ +$/gm, "");
+		.replaceAll(/\u001b\]8;;[^\u001b]*\u001b\\/g, "")
+		.replaceAll(/\u001b\[[0-9;]*m/g, "")
+		.replaceAll(/ +$/gm, "");
 
 /** The URL of each hyperlink in a drawn reply, in the order they appear. */
-const hyperlinkTargets = (drawn: string): string[] =>
-	[...drawn.matchAll(/\x1b\]8;;([^\x1b]+)\x1b\\/g)].map((match) => match[1]);
+const hyperlinkTargets = (drawn: string): Array<string> =>
+	[...drawn.matchAll(/\u001b\]8;;([^\u001b]+)\u001b\\/g)].map((match) => match[1]);
 
 /** The words each hyperlink in a drawn reply wraps, in the order they appear. */
-const hyperlinkTexts = (drawn: string): string[] =>
-	[...drawn.matchAll(/\x1b\]8;;[^\x1b]+\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\/g)].map((match) => match[1]);
+const hyperlinkTexts = (drawn: string): Array<string> =>
+	[...drawn.matchAll(/\u001b\]8;;[^\u001b]+\u001b\\([^\u001b]*)\u001b\]8;;\u001b\\/g)].map((match) => match[1]);
 
 test("a Bead id in an assistant reply becomes a markdown link to that Bead on the board, in the session's repo", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		bead(workspace, "fac-abc.1");
@@ -239,6 +253,7 @@ test("a Bead id in an assistant reply becomes a markdown link to that Bead on th
 test("the board's port comes from BEADS_BOARD_PORT, and is 3917 without it", async () => {
 	const workspace = makeWorkspace();
 	const original = process.env.BEADS_BOARD_PORT;
+
 	try {
 		bead(workspace, "fac-abc");
 		delete process.env.BEADS_BOARD_PORT;
@@ -253,17 +268,20 @@ test("the board's port comes from BEADS_BOARD_PORT, and is 3917 without it", asy
 			`Bead ${link("fac-abc", workspace.dir, 4400)} is ready.`,
 		);
 	} finally {
-		if (original === undefined) delete process.env.BEADS_BOARD_PORT;
-		else process.env.BEADS_BOARD_PORT = original;
+		if (original === undefined) {delete process.env.BEADS_BOARD_PORT;}
+		else {process.env.BEADS_BOARD_PORT = original;}
+
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}
 });
 
 test("only ids that exist in the repo become links; a fenced block, a code span with more than an id, existing links and the user's own words stay as they are", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		bead(workspace, "fac-abc.1");
+
 		const reply = [
 			"Bead fac-abc.1 is ready.",
 			"",
@@ -280,9 +298,11 @@ test("only ids that exist in the repo become links; a fenced block, a code span 
 			"",
 			"Bead fac-abc.1.",
 		].join("\n");
+
 		const linked = reply
 			.replace("Bead fac-abc.1 is ready.", `Bead ${link("fac-abc.1", workspace.dir)} is ready.`)
 			.replace("Bead fac-abc.1.", `Bead ${link("fac-abc.1", workspace.dir)}.`);
+
 		assert.equal(await renderReply(workspace, reply), linked);
 		assert.equal(await renderReply(workspace, reply, fromTheUser), reply, "the user's words are not linked");
 	} finally {
@@ -292,6 +312,7 @@ test("only ids that exist in the repo become links; a fenced block, a code span 
 
 test("a Bead created during one turn becomes a link in the next turn's reply", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const seam = await startSession(workspace);
@@ -308,24 +329,27 @@ test("a Bead created during one turn becomes a link in the next turn's reply", a
 
 test("the model's context holds the reply as written, with no link in it", () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		const reply = "Bead fac-abc is ready.";
 		const run = runPi(workspace, ["what is next?", "and now?"], reply);
 		assert.equal(run.status, 0, run.stderr);
 		assert.equal(run.stdout, `${reply}\n`, "the printed reply holds the id, not a link or an escape");
+
 		const requests = fs
 			.readFileSync(workspace.log, "utf8")
 			.split("\n")
 			.filter(Boolean)
-			.map((line) => JSON.parse(line) as { messages: string[] });
+			.map((line) => JSON.parse(line) as { messages: Array<string> });
+
 		assert.equal(requests.length, 2, "both prompts reached the model");
 		assert.ok(
 			requests[1].messages.includes(reply),
 			`the second request carried the earlier reply as written: ${JSON.stringify(requests[1].messages)}`,
 		);
 		assert.ok(
-			!requests[1].messages.some((text) => text.includes("](<") || text.includes("\x1b]8;")),
+			!requests[1].messages.some((text) => text.includes("](<") || text.includes("\u001b]8;")),
 			"no link reached the model",
 		);
 	} finally {
@@ -335,6 +359,7 @@ test("the model's context holds the reply as written, with no link in it", () =>
 
 test("a dollar amount before a Bead id is escaped, so pi's renderer does not read the link as part of a formula", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		const rendered = await renderReply(workspace, "Server on the $0 mix, teams only (fac-abc) is waiting.");
@@ -346,6 +371,7 @@ test("a dollar amount before a Bead id is escaped, so pi's renderer does not rea
 
 test("pi-tui draws the dollar amount and the Bead's link in the same paragraph", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		const reply = await renderReply(workspace, "Server on the $0 mix, teams only (fac-abc) is waiting.");
@@ -359,6 +385,7 @@ test("pi-tui draws the dollar amount and the Bead's link in the same paragraph",
 
 test("a dollar amount on the first line of a paragraph is escaped when the Bead id is on a later line", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		const reply = "Between $5 and $10\na month (fac-abc).";
@@ -372,6 +399,7 @@ test("a dollar amount on the first line of a paragraph is escaped when the Bead 
 
 test("a dollar amount in a code span is left as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		assert.equal(
@@ -385,6 +413,7 @@ test("a dollar amount in a code span is left as written", async () => {
 
 test("a dollar amount in a fenced code block is left as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		const reply = ["```text", "$5 in a block", "```"].join("\n");
@@ -396,10 +425,11 @@ test("a dollar amount in a fenced code block is left as written", async () => {
 
 test("a dollar sign already escaped is not escaped twice", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		assert.equal(
-			await renderReply(workspace, "Pay \\$5, then (fac-abc)."),
+			await renderReply(workspace, String.raw`Pay \$5, then (fac-abc).`),
 			`Pay \\$5, then (${link("fac-abc", workspace.dir)}).`,
 		);
 	} finally {
@@ -409,6 +439,7 @@ test("a dollar sign already escaped is not escaped twice", async () => {
 
 test("a $$ is left as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		assert.equal(
@@ -422,6 +453,7 @@ test("a $$ is left as written", async () => {
 
 test("a $ before a letter, such as $x$ or $HOME, is left as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		assert.equal(
@@ -435,6 +467,7 @@ test("a $ before a letter, such as $x$ or $HOME, is left as written", async () =
 
 test("a user's message keeps its dollar amounts as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc");
 		const reply = "Server on the $0 mix, teams only (fac-abc) is waiting.";
@@ -446,6 +479,7 @@ test("a user's message keeps its dollar amounts as written", async () => {
 
 test("a code span holding only a known Bead id becomes a link to that Bead, with the id kept in code", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		assert.equal(
@@ -459,6 +493,7 @@ test("a code span holding only a known Bead id becomes a link to that Bead, with
 
 test("pi-tui draws a code span holding only a known Bead id as a link whose text is the id", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const drawn = await drawReply(await renderReply(workspace, "The Bead `fac-abc` is next."));
@@ -472,6 +507,7 @@ test("pi-tui draws a code span holding only a known Bead id as a link whose text
 
 test("a code span holding a known Bead id with a .N suffix is linked as it would be in plain text", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		bead(workspace, "fac-abc.1");
@@ -486,6 +522,7 @@ test("a code span holding a known Bead id with a .N suffix is linked as it would
 
 test("a code span holding more than a Bead id stays as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const reply = "Run `bd show fac-abc` or `fac-abc.md`.";
@@ -497,6 +534,7 @@ test("a code span holding more than a Bead id stays as written", async () => {
 
 test("a code span holding a string that is not a known Bead id stays as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const reply = "The Bead `fac-zzz` is next.";
@@ -508,6 +546,7 @@ test("a code span holding a string that is not a known Bead id stays as written"
 
 test("a known Bead id inside a fenced code block stays as written, even alone on its line", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const reply = ["```text", "`fac-abc`", "```"].join("\n");
@@ -519,6 +558,7 @@ test("a known Bead id inside a fenced code block stays as written, even alone on
 
 test("a code span holding a known Bead id that is already inside a markdown link is not linked twice", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const reply = `See [\`fac-abc\`](<${board("fac-abc", workspace.dir)}>).`;
@@ -530,6 +570,7 @@ test("a code span holding a known Bead id that is already inside a markdown link
 
 test("a user's code span holding only a known Bead id stays as written", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const reply = "The Bead `fac-abc` is next.";
@@ -541,6 +582,7 @@ test("a user's code span holding only a known Bead id stays as written", async (
 
 test("a known Bead id inside a longer run of backticks stays as written, so the link never lands in the run's delimiters", async () => {
 	const workspace = makeWorkspace();
+
 	try {
 		bead(workspace, "fac-abc", "epic");
 		const reply = "Quote ``fac-abc`` as is.";

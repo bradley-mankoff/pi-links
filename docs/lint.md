@@ -73,6 +73,20 @@ The anti-slop test files (`src/**/*.test.ts`) are not copied. The `require-reada
 engine also depends on `@oxlint/plugins`, so that package is a dev dependency at exact
 version 1.96.0, matching Oxlint.
 
+## Rules switched off
+
+Three rules are off, each with the reason in a comment in `oxlint.config.ts`:
+
+- `typescript/no-floating-promises` is off for `tests/**`: node:test's `test()`
+  returns a promise its own runner tracks, so every test call is flagged (23 findings).
+- `eslint/no-control-regex` is off for `tests/**`: the tests read OSC 8 links and
+  colour codes out of pi-tui's output, which needs the escape character in regexes
+  (4 findings).
+- `anti-slop/no-runtime-typeof` is off for the whole repo: the only `typeof` checks
+  read JSON from bd and from the provider's wire, where the value is unknown at
+  runtime, and this dependency-free package has no schema library to replace them
+  (5 findings).
+
 ## Choices made when vendoring
 
 - **Effect rules are not vendored.** The Human's decision covers "every TypeScript project",
