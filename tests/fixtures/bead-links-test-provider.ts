@@ -12,8 +12,8 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
-import type { Api, AssistantMessage, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 
 const api = "bead-links-test";
 const log = process.env.BEAD_LINKS_TEST_LOG ?? "/dev/null";
