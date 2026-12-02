@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import type { MarkdownTransformContext, MarkdownTransformer } from "@earendil-works/pi-coding-agent";
+import type { ExtensionHandler, MarkdownTransformContext, MarkdownTransformer, SessionStartEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const extension = path.join(repoRoot, "extensions", "bead-links.ts");
@@ -83,6 +83,23 @@ const fromTheUser: MarkdownTransformContext = { messageType: "user", isStreaming
 /** The events the extension subscribes to; a test naming another one is a mistake. */
 type EventName = "session_start" | "turn_end";
 
+/** A session or turn event the extension handles, with pi's session context. */
+type TestEvent = SessionStartEvent | TurnEndEvent;
+
+/** The handler the extension registers for a session or turn event. */
+type TestHandler = ExtensionHandler<TestEvent>;
+
+/** The pi surface the extension uses: subscribing and registering its transformer. */
+type TestPi = {
+	on(event: EventName, handler: TestHandler): void;
+	registerMarkdownTransformer(candidate: MarkdownTransformer): void;
+};
+
+/** Whether a loaded module is the extension, with its default factory. */
+function isExtensionModule(value: unknown): value is { default: (pi: TestPi) => void } {
+	return typeof value === "object" && value !== null && "default" in value && typeof value.default === "function";
+}
+
 /** The events and transformer pi receives from the extension, standing in for pi's API. */
 type Seam = {
 	fire: (event: EventName, cwd: string) => Promise<void>;
@@ -91,11 +108,11 @@ type Seam = {
 
 /** The extension as pi loads it: the handlers it subscribes, and the transformer it registers. */
 async function loadExtension(): Promise<Seam> {
-	const handlers = new Map<EventName, (event: unknown, ctx: unknown) => unknown>();
+	const handlers = new Map<EventName, TestHandler>();
 	let transformer: MarkdownTransformer | undefined;
 
-	const pi = {
-		on(event: EventName, handler: (event: unknown, ctx: unknown) => unknown): void {
+	const pi: TestPi = {
+		on(event: EventName, handler: TestHandler): void {
 			handlers.set(event, handler);
 		},
 		registerMarkdownTransformer(candidate: MarkdownTransformer): void {
@@ -103,7 +120,12 @@ async function loadExtension(): Promise<Seam> {
 		},
 	};
 
-	const loaded = (await import(extension)) as { default: (pi: unknown) => void };
+	const loaded: unknown = await import(extension);
+
+	if (!isExtensionModule(loaded)) {
+		assert.fail("the extension has a default export");
+	}
+
 	loaded.default(pi);
 	assert.ok(transformer, "the extension registered a markdown transformer");
 
@@ -187,13 +209,21 @@ const link = (id: string, repoPath: string, port = 3917): string => `[${id}](<${
 const codeLink = (id: string, repoPath: string, port = 3917): string =>
 	`[\`${id}\`](<${board(id, repoPath, port)}>)`;
 
+/** The theme pi-tui draws a reply with, standing in for its MarkdownTheme. */
+type PiTuiTheme = Record<string, ((text: string) => string) | undefined>;
+
 /** The pieces of pi-tui's Markdown component a reply is drawn with. */
 type PiTuiMarkdown = new (
 	text: string,
 	paddingX: number,
 	paddingY: number,
-	theme: object,
+	theme: PiTuiTheme,
 ) => { render(width: number): Array<string> };
+
+/** Whether a loaded module holds pi-tui's Markdown component. */
+function isPiTuiModule(value: unknown): value is { Markdown: PiTuiMarkdown } {
+	return typeof value === "object" && value !== null && "Markdown" in value && typeof value.Markdown === "function";
+}
 
 /**
  * pi-tui's Markdown component from the pi this machine runs, the renderer replies are drawn
@@ -203,9 +233,13 @@ type PiTuiMarkdown = new (
 async function piTuiMarkdown(): Promise<PiTuiMarkdown> {
 	const bin = fs.realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim());
 	const entry = createRequire(bin).resolve("@earendil-works/pi-tui");
-	const tui = (await import(pathToFileURL(entry).href)) as { Markdown: PiTuiMarkdown };
+	const imported: unknown = await import(pathToFileURL(entry).href);
 
-	return tui.Markdown;
+	if (!isPiTuiModule(imported)) {
+		assert.fail("pi-tui exports a Markdown component");
+	}
+
+	return imported.Markdown;
 }
 
 /** A reply drawn by pi-tui's Markdown component, with a theme that leaves every word as it is. */
@@ -341,7 +375,21 @@ test("the model's context holds the reply as written, with no link in it", () =>
 			.readFileSync(workspace.log, "utf8")
 			.split("\n")
 			.filter(Boolean)
-			.map((line) => JSON.parse(line) as { messages: Array<string> });
+			.map((line) => {
+				const parsed: unknown = JSON.parse(line);
+
+				if (typeof parsed !== "object" || parsed === null || !("messages" in parsed)) {
+					assert.fail("the provider log holds message lists");
+				}
+
+				const messages: unknown = parsed.messages;
+
+				if (!Array.isArray(messages) || !messages.every((entry) => typeof entry === "string")) {
+					assert.fail("the provider log holds message lists");
+				}
+
+				return { messages };
+			});
 
 		assert.equal(requests.length, 2, "both prompts reached the model");
 		assert.ok(
