@@ -205,6 +205,38 @@ function runPi(workspace: Workspace, prompts: Array<string>, reply: string): PiO
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+/** What the test provider logged for one request: the messages it carried and its system prompt. */
+type LoggedRequest = { messages: Array<string>; systemPrompt: string };
+
+/** Whether a provider log line parsed to what the test provider logs for one request. */
+function isLoggedRequest(value: unknown): value is LoggedRequest {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"messages" in value &&
+		"systemPrompt" in value &&
+		Array.isArray(value.messages) &&
+		value.messages.every((entry) => typeof entry === "string") &&
+		typeof value.systemPrompt === "string"
+	);
+}
+
+/** Every request the test provider logged in `workspace`, in the order it received them. */
+const loggedRequests = (workspace: Workspace): Array<LoggedRequest> =>
+	fs
+		.readFileSync(workspace.log, "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => {
+			const parsed: unknown = JSON.parse(line);
+
+			if (!isLoggedRequest(parsed)) {
+				assert.fail("the provider log holds the messages and the system prompt of each request");
+			}
+
+			return parsed;
+		});
+
 /** The board's URL for one Bead: the id, and the project as the session's repo path. */
 const board = (id: string, repoPath: string, port = 3917): string =>
 	`http://127.0.0.1:${port}/#/board?issue=${id}&workspace=${encodeURIComponent(repoPath)}`;
@@ -395,25 +427,7 @@ test("the model's context holds the reply as written, with no link in it", () =>
 		assert.equal(run.status, 0, run.stderr);
 		assert.equal(run.stdout, `${reply}\n`, "the printed reply holds the id, not a link or an escape");
 
-		const requests = fs
-			.readFileSync(workspace.log, "utf8")
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => {
-				const parsed: unknown = JSON.parse(line);
-
-				if (typeof parsed !== "object" || parsed === null || !("messages" in parsed)) {
-					assert.fail("the provider log holds message lists");
-				}
-
-				const messages: unknown = parsed.messages;
-
-				if (!Array.isArray(messages) || !messages.every((entry) => typeof entry === "string")) {
-					assert.fail("the provider log holds message lists");
-				}
-
-				return { messages };
-			});
+		const requests = loggedRequests(workspace);
 
 		assert.equal(requests.length, 2, "both prompts reached the model");
 		assert.ok(
@@ -424,6 +438,29 @@ test("the model's context holds the reply as written, with no link in it", () =>
 			!requests[1].messages.some((text) => text.includes("](<") || text.includes("\u001b]8;")),
 			"no link reached the model",
 		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("the system prompt the model receives holds the path guideline, on every turn", () => {
+	const workspace = makeWorkspace();
+
+	try {
+		const run = runPi(workspace, ["what is next?", "and now?"], "answered");
+		assert.equal(run.status, 0, run.stderr);
+
+		const systemPrompts = loggedRequests(workspace).map((request) => request.systemPrompt);
+
+		const guideline =
+			"When you name a file, write its path from the repository root (for example docs/plan.md), or its full path when it is outside the repository, as plain text or in backticks. Never give a file's bare name alone, and do not wrap a path in a Markdown link.";
+
+		assert.equal(systemPrompts.length, 2, "both prompts reached the model");
+
+		for (const systemPrompt of systemPrompts) {
+			assert.ok(systemPrompt.includes(guideline), "the system prompt holds the path guideline");
+			assert.equal(systemPrompt.split(guideline).length - 1, 1, "the guideline appears once");
+		}
 	} finally {
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}

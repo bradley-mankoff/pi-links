@@ -50,6 +50,14 @@
  * `$` before a digit as currency, so this escape can go once the Factory's pi is 1.7.0 or
  * later. A `$` before anything else is left alone: a shell variable such as `$HOME` still
  * swallows the links after it on 1.7.0, and that belongs to pi upstream.
+ *
+ * The extension also steers the model to write file references in the form this linker can
+ * link, from the start rather than repaired afterwards: on `before_agent_start` it adds the
+ * path guideline to pi's structured `promptGuidelines`, never by returning a whole system
+ * prompt, so pi diffs the changed prompt section instead of throwing away the model's cached
+ * prompt each turn. `systemPromptOptions` has been on `before_agent_start` since pi 0.68.0,
+ * so it is present on both pi versions the Factory runs (1.7.0 and 1.8.0), with
+ * `promptGuidelines` always an array there.
  */
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
@@ -59,6 +67,14 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const DEFAULT_PORT = 3917;
+
+/**
+ * The path guideline added to every session's system prompt: how the model is to name a
+ * file so the path this linker resolves is the path it writes. The wording is the starting
+ * text from pi-links-age.1.4; pi-links-age.1.5 tightens it by measurement.
+ */
+const PATH_GUIDELINE =
+	"When you name a file, write its path from the repository root (for example docs/plan.md), or its full path when it is outside the repository, as plain text or in backticks. Never give a file's bare name alone, and do not wrap a path in a Markdown link.";
 
 /** The board's port: `BEADS_BOARD_PORT` when it holds a usable port, and 3917 otherwise. */
 const boardPort = (): number => {
@@ -425,6 +441,17 @@ export default function beadLinks(pi: ExtensionAPI): void {
 		if (listed) {board.ids = new Set(listed);}
 	};
 
+	// The path guideline rides pi's structured prompt guidelines, not a returned whole
+	// system prompt, so the prompt does not change from turn to turn and pi keeps the
+	// model's cached prompt. It is added once: a later handler or a later turn must not
+	// see it twice.
+	pi.on("before_agent_start", (event) => {
+		const guidelines = event.systemPromptOptions.promptGuidelines;
+
+		if (!guidelines.includes(PATH_GUIDELINE)) {
+			guidelines.push(PATH_GUIDELINE);
+		}
+	});
 	pi.on("session_start", async (_event, ctx) => {
 		board.repo = ctx.cwd;
 		board.port = boardPort();
