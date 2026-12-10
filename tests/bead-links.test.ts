@@ -224,6 +224,15 @@ const fileLink = (shown: string, absolutePath: string, fragment = ""): string =>
 const codeFileLink = (written: string, absolutePath: string, fragment = ""): string =>
 	fileLink(`\`${written}\``, absolutePath, fragment);
 
+/** One docs/plan.md file in a workspace, at its absolute path. */
+const writePlanFile = (workspace: Workspace): string => {
+	const planFile = path.join(workspace.dir, "docs", "plan.md");
+	fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+	fs.writeFileSync(planFile, "# Plan\n");
+
+	return planFile;
+};
+
 /** The theme pi-tui draws a reply with, standing in for its MarkdownTheme. */
 type PiTuiTheme = Record<string, ((text: string) => string) | undefined>;
 
@@ -954,5 +963,108 @@ test("outside a git repository, a path resolves against the working folder alone
 		);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link the model wrote to an existing file gets the file's absolute file:// address as its target, with the same shown words", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		const planFile = writePlanFile(workspace);
+		assert.equal(
+			await renderReply(workspace, "See [plan](docs/plan.md) for details."),
+			`See ${fileLink("plan", planFile)} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link the model wrote resolves its target from the repository root when pi was started in a subfolder", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		const planFile = writePlanFile(workspace);
+		const subfolder = path.join(workspace.dir, "notes");
+		fs.mkdirSync(subfolder, { recursive: true });
+		assert.equal(
+			await renderReplyFrom(subfolder, "See [plan](docs/plan.md) for details."),
+			`See ${fileLink("plan", planFile)} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a line suffix on a Markdown link target the model wrote carries over as #L42", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		const planFile = writePlanFile(workspace);
+		assert.equal(
+			await renderReply(workspace, "See [plan](docs/plan.md:42) for details."),
+			`See ${fileLink("plan", planFile, "#L42")} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link whose target names no existing file is kept exactly as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		const reply = "See [missing](docs/missing.md) today.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link whose target is already a URL is kept exactly as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		writePlanFile(workspace);
+		const reply = "See [web](https://example.com/docs/plan.md) today.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link whose target is already a file:// address is kept exactly as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		writePlanFile(workspace);
+		const reply = "See [file](file:///docs/plan.md) today.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link to a Bead id is unchanged", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc");
+		const reply = "See [fac-abc](fac-abc) today.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Markdown link to the board is unchanged", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc");
+		const reply = `See ${link("fac-abc", workspace.dir)} today.`;
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}
 });

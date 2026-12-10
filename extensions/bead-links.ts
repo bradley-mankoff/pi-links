@@ -27,7 +27,13 @@
  * here from the loose file-links.ts, whose paths were resolved against pi's process folder;
  * the session's working folder is the folder a reply is written in, so it is the base here.
  *
- * Fenced code blocks, existing links, autolinks and URLs are kept as written. A code span is
+ * Fenced code blocks, autolinks and URLs are kept as written. A Markdown link the model wrote
+ * to a file, such as [plan](docs/plan.md), is a small backstop: when its target is not a URL
+ * and resolves, by the same rule as a bare path (repository root, then working folder), to an
+ * existing file, its target is replaced with the file's absolute file:// address and its shown
+ * words are kept. The model is told not to write such links; this only puts an existing path
+ * into the link contract's form. A Markdown link whose target names no existing file, is
+ * already a URL, or is a Bead id or the board is kept exactly as written. A code span is
  * left as it is too, unless it holds only a known id or only a path: that word is linked
  * with its code styling kept, so `fac-abc` in backticks becomes a clickable `fac-abc`.
  *
@@ -133,7 +139,7 @@ const boardUrl = (id: string, board: Board): string =>
 /** A markdown link to one Bead on the board, drawn as `shown`: the id, or its code span. */
 const linkTo = (shown: string, id: string, board: Board): string => `[${shown}](<${boardUrl(id, board)}>)`;
 
-/** Existing links, autolinks and URLs, which a reply keeps as written. */
+/** Existing links, autolinks and URLs. A link here may still be rewritten by `rewriteMarkdownLink` when it is a model-written link to an existing file; autolinks and URLs are kept. */
 const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
 
 /** A code span: a reply keeps it as written, except one holding only a known id or only a path. */
@@ -170,7 +176,10 @@ const beadLinkIn = (text: string, board: Board): string =>
 const PATH_PATTERN = String.raw`(?:~|\.{1,2})?\/?[\w.@+-]+(?:\/[\w.@+-]+)*`;
 
 /** A line suffix after a path: :42, :42:5 or :42-50. */
-const LINE_PATTERN = String.raw`(?::\d+(?:[:-]\d+)?)?`;
+const LINE_SUFFIX = String.raw`:\d+(?:[:-]\d+)?`;
+
+/** A line suffix after a path, or none. */
+const LINE_PATTERN = String.raw`(?:${LINE_SUFFIX})?`;
 
 /** A whole code-span content that is one path with an optional line suffix. */
 const WHOLE_PATH = new RegExp(`^(${PATH_PATTERN})${LINE_PATTERN}$`);
@@ -214,7 +223,9 @@ const fileUrlFor = (written: string, board: Board, suffix = ""): string | undefi
 };
 
 /**
- * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
+ * Leftmost alternative wins: existing links, autolinks and URLs match first (a Markdown link
+ * the model wrote to an existing file is then rewritten by `rewriteMarkdownLink`; see
+ * `linkLine`), then
  * code spans, then a whole word that may be a Bead id or a path, then a word matched as a
  * Bead id alone. The path alternative's wider lookbehind keeps a path from starting inside
  * another word or path, and the later Bead alternative, with today's narrower lookbehind,
@@ -228,6 +239,63 @@ const KEPT_CODE_OR_WORD = new RegExp(
 	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w/.~@+-])(${PATH_PATTERN})${LINE_PATTERN}|(?<![\\w.-])(${ID_PATTERN})`,
 	"gi",
 );
+
+/** A Markdown link as written: the shown words in brackets and the target in parentheses. */
+const MARKDOWN_LINK = /^\[([^\]\n]*)\]\(([^)\n]*)\)$/;
+
+/**
+ * A target that is already a URL, a protocol-relative address or a bare fragment: a scheme
+ * followed by `://`, a `file:`, `mailto:` or `tel:` target, a leading `//`, or a leading
+ * `#`. A path holding a line suffix, such as `notes.md:42`, is none of these: its colon
+ * follows other path characters rather than naming a listed scheme.
+ */
+const URL_TARGET = /^(?:[a-z][\w+.-]*:\/\/|\/\/|#|(?:file|mailto|tel):)/i;
+
+/** A path holding a line suffix at its end: the path, then the suffix. */
+const PATH_WITH_LINE_SUFFIX = new RegExp(`^(.+?)(${LINE_SUFFIX})$`);
+
+/**
+ * One link, autolink or URL matched in a reply, as written, except for a Markdown link the
+ * model wrote to an existing file: when its target is not a URL and resolves, by the same
+ * rule as a bare path (`fileUrlFor`: repository root, then working folder; absolute and
+ * `~` paths as written), to an existing file, the target is replaced with the file's
+ * absolute file:// address and the shown words are kept. A line suffix on the target,
+ * such as `docs/plan.md:42`, carries over as `#L42` through `fileUrlFor`, and a `#fragment`
+ * on the target carries over when there is no line suffix. Anything else is kept exactly as
+ * written: a target naming no existing file (a folder included), a target that is already a
+ * URL (the board included), a target that is a known Bead id, a target holding whitespace
+ * or a title, and every autolink and bare URL.
+ */
+const rewriteMarkdownLink = (match: string, board: Board): string => {
+	const parsed = MARKDOWN_LINK.exec(match);
+
+	if (!parsed) {return match;}
+
+	const shown = parsed[1];
+	const rawTarget = parsed[2].trim();
+
+	const target =
+		rawTarget.startsWith("<") && rawTarget.endsWith(">") ? rawTarget.slice(1, -1).trim() : rawTarget;
+
+	if (!target || /\s/.test(target) || URL_TARGET.test(target)) {return match;}
+
+	const fragmentIndex = target.indexOf("#");
+	const beforeFragment = fragmentIndex >= 0 ? target.slice(0, fragmentIndex) : target;
+	const writtenFragment = fragmentIndex >= 0 ? target.slice(fragmentIndex + 1) : "";
+	const suffixMatch = PATH_WITH_LINE_SUFFIX.exec(beforeFragment);
+	const path = suffixMatch ? suffixMatch[1] : beforeFragment;
+	const suffix = suffixMatch ? suffixMatch[2] : "";
+
+	if (!path || board.ids.has(path)) {return match;}
+
+	const url = fileUrlFor(path, board, suffix);
+
+	if (!url) {return match;}
+
+	const fragment = writtenFragment && !suffix ? `#${writtenFragment}` : "";
+
+	return `[${shown}](<${url}${fragment}>)`;
+};
 
 /**
  * One code span matched in a reply: linked as a Bead when it holds only a known id, as a file
@@ -251,7 +319,9 @@ const linkCodeSpan = (span: string, touched: boolean, board: Board): string => {
 };
 
 /**
- * Replaces one match of KEPT_CODE_OR_WORD. A code span holding only a known id becomes a Bead
+ * Replaces one match of KEPT_CODE_OR_WORD. A match from the link-or-URL alternative goes to
+ * `rewriteMarkdownLink`, which rewrites only a Markdown link the model wrote to an existing
+ * file and keeps everything else as written. A code span holding only a known id becomes a Bead
  * link around the span, `[`fac-abc`](<url>)`; a span holding only a path to an existing file
  * becomes a file link the same way. A span with a backtick touching it, such as the inner
  * pair of ``fac-abc``, is kept, so the link never lands inside a longer run of backticks. A
@@ -271,13 +341,13 @@ const linkLine = (line: string, board: Board): string => {
 		KEPT_CODE_OR_WORD,
 		(
 			match,
-			kept: string | undefined,
+			linkOrUrl: string | undefined,
 			span: string | undefined,
 			word: string | undefined,
 			beadWord: string | undefined,
 			offset: number,
 		) => {
-			if (kept !== undefined) {return match;}
+			if (linkOrUrl !== undefined) {return rewriteMarkdownLink(match, board);}
 
 			if (span !== undefined) {
 				const touched = line[offset - 1] === "`" || line[offset + match.length] === "`";
