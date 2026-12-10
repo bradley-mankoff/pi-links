@@ -17,9 +17,13 @@
  * model wrote it. This is the contract herdr-click-open at
  * ~/Developer/projects/herdr-click-open opens on Ctrl-click, rendering .md files, and the
  * default app opens on a plain click. A path becomes a file link only when it names an
- * existing file: a bare word holding a / or a ., or a code span holding only a path. A relative path resolves against
- * the session's working folder; an absolute path and a path under ~ resolve as written. A
- * trailing :42, :42:5 or :42-50 becomes #L42 or #L42C5 on the address. This behaviour moves
+ * existing file: a bare word holding a / or a ., or a code span holding only a path. A relative
+ * path resolves against the git repository root of the session's working folder first, then
+ * against the working folder itself; the repository root is found once per session and is absent
+ * outside a git repository, where only the working folder is used. An absolute path and a path
+ * under ~ resolve as written. This is resolution of the path the model wrote, never a search: a
+ * bare name that resolves in neither place stays plain.
+ * A trailing :42, :42:5 or :42-50 becomes #L42 or #L42C5 on the address. This behaviour moves
  * here from the loose file-links.ts, whose paths were resolved against pi's process folder;
  * the session's working folder is the folder a reply is written in, so it is the base here.
  *
@@ -65,42 +69,63 @@ function isBeadRow(value: unknown): value is BeadRow {
 	return typeof value === "object" && value !== null && "id" in value;
 }
 
-/** The ids the session's repo holds, or undefined when bd could not be asked. */
-const listIds = (cwd: string): Promise<Array<string> | undefined> =>
-	new Promise((resolve) => {
-		execFile(
-			"bd",
-			["list", "--all", "--brief", "--json", "--limit", "0"],
-			{ cwd, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 },
-			(err, stdout) => {
-				if (err) {return resolve(undefined);}
+/** `command`'s standard output in `cwd`, or undefined when it fails or prints too much. */
+const commandText = (
+	command: string,
+	args: Array<string>,
+	cwd: string,
+	maxBuffer: number,
+): Promise<string | undefined> =>
+	new Promise((done) => {
+		execFile(command, args, { cwd, timeout: 10_000, maxBuffer }, (err, stdout) => {
+			if (err) {return done(undefined);}
 
-				try {
-					const parsed: unknown = JSON.parse(stdout);
-
-					if (!Array.isArray(parsed)) {return resolve(undefined);}
-
-					resolve(
-						parsed.flatMap((row) => {
-							if (!isBeadRow(row)) {return [];}
-
-							const id: unknown = row.id;
-
-							return typeof id === "string" ? [id] : [];
-						}),
-					);
-				} catch {
-					resolve(undefined);
-				}
-			},
-		);
+			done(stdout);
+		});
 	});
+
+/** The ids the session's repo holds, or undefined when bd could not be asked. */
+const listIds = async (cwd: string): Promise<Array<string> | undefined> => {
+	const stdout = await commandText(
+		"bd",
+		["list", "--all", "--brief", "--json", "--limit", "0"],
+		cwd,
+		64 * 1024 * 1024,
+	);
+
+	if (stdout === undefined) {return undefined;}
+
+	try {
+		const parsed: unknown = JSON.parse(stdout);
+
+		if (!Array.isArray(parsed)) {return undefined;}
+
+		return parsed.flatMap((row) => {
+			if (!isBeadRow(row)) {return [];}
+
+			const id: unknown = row.id;
+
+			return typeof id === "string" ? [id] : [];
+		});
+	} catch {
+		return undefined;
+	}
+};
+
+/** The git repository root of `cwd`, or undefined outside a git repository or when git fails. */
+const findGitRoot = async (cwd: string): Promise<string | undefined> => {
+	const stdout = await commandText("git", ["rev-parse", "--show-toplevel"], cwd, 1024 * 1024);
+	const root = stdout?.trim();
+
+	return root || undefined;
+};
 
 /**
  * Where a reply's links point, and the words that may become one: the session's repo, the
- * board's port, and the ids that repo holds.
+ * board's port, the ids that repo holds, and the git repository root of the session's
+ * working folder (found once per session, and absent outside a git repository).
  */
-type Board = { repo: string; port: number; ids: Set<string> };
+type Board = { repo: string; port: number; ids: Set<string>; gitRoot: string | undefined };
 
 const boardUrl = (id: string, board: Board): string =>
 	`http://127.0.0.1:${board.port}/#/board?issue=${encodeURIComponent(id)}&workspace=${encodeURIComponent(board.repo)}`;
@@ -151,22 +176,36 @@ const LINE_PATTERN = String.raw`(?::\d+(?:[:-]\d+)?)?`;
 const WHOLE_PATH = new RegExp(`^(${PATH_PATTERN})${LINE_PATTERN}$`);
 
 /**
- * The absolute file:// address a written path names, resolved against the session's working
- * folder unless it is absolute or under ~, with its line suffix (:42, :42:5 or :42-50) as a
- * #L42 or #L42C5 fragment, or undefined when it names no existing file (a folder included).
+ * The absolute file:// address a written path names, with its line suffix (:42, :42:5 or
+ * :42-50) as a #L42 or #L42C5 fragment, or undefined when it names no existing file (a
+ * folder included). An absolute path and a path under ~ resolve as written. A relative
+ * path resolves against the git repository root first, then against the working folder,
+ * so a path written from the repository root links even when pi runs in a subfolder, and
+ * the repository-root file wins when both resolve. Outside a git repository there is no
+ * root, so only the working folder is tried. Nothing else is tried: a bare name that
+ * resolves in neither place stays plain, and is never searched for.
  */
-const fileUrlFor = (written: string, workingFolder: string, suffix = ""): string | undefined => {
-	const absolute = written.startsWith("~/")
-		? resolve(homedir(), written.slice(2))
-		: isAbsolute(written)
-			? written
-			: resolve(workingFolder, written);
+const fileUrlFor = (written: string, board: Board, suffix = ""): string | undefined => {
+	const workingFolder = board.repo || process.cwd();
 
-	try {
-		if (!statSync(absolute).isFile()) {return undefined;}
-	} catch {
-		return undefined;
-	}
+	const bases =
+		board.gitRoot && board.gitRoot !== workingFolder ? [board.gitRoot, workingFolder] : [workingFolder];
+
+	const candidates = written.startsWith("~/")
+		? [resolve(homedir(), written.slice(2))]
+		: isAbsolute(written)
+			? [written]
+			: bases.map((base) => resolve(base, written));
+
+	const absolute = candidates.find((candidate) => {
+		try {
+			return statSync(candidate).isFile();
+		} catch {
+			return false;
+		}
+	});
+
+	if (!absolute) {return undefined;}
 
 	const lineSuffix = /^:(\d+)(?::(\d+))?/.exec(suffix);
 	const fragment = lineSuffix ? `#L${lineSuffix[1]}${lineSuffix[2] ? `C${lineSuffix[2]}` : ""}` : "";
@@ -195,7 +234,7 @@ const KEPT_CODE_OR_WORD = new RegExp(
  * when it holds only a path to an existing file, and kept as written otherwise, including
  * when a backtick touches it (see `linkLine`).
  */
-const linkCodeSpan = (span: string, touched: boolean, board: Board, workingFolder: string): string => {
+const linkCodeSpan = (span: string, touched: boolean, board: Board): string => {
 	if (touched) {return span;}
 
 	const content = span.slice(1, -1);
@@ -205,7 +244,8 @@ const linkCodeSpan = (span: string, touched: boolean, board: Board, workingFolde
 	}
 
 	const pathMatch = WHOLE_PATH.exec(content);
-	const url = pathMatch && fileUrlFor(pathMatch[1], workingFolder, pathMatch[0].slice(pathMatch[1].length));
+
+	const url = pathMatch && fileUrlFor(pathMatch[1], board, pathMatch[0].slice(pathMatch[1].length));
 
 	return url ? `[${span}](<${url}>)` : span;
 };
@@ -227,8 +267,6 @@ const linkCodeSpan = (span: string, touched: boolean, board: Board, workingFolde
  * ~~fac-abc~~) goes straight to that same Bead recogniser.
  */
 const linkLine = (line: string, board: Board): string => {
-	const workingFolder = board.repo || process.cwd();
-
 	return line.replaceAll(
 		KEPT_CODE_OR_WORD,
 		(
@@ -244,7 +282,7 @@ const linkLine = (line: string, board: Board): string => {
 			if (span !== undefined) {
 				const touched = line[offset - 1] === "`" || line[offset + match.length] === "`";
 
-				return linkCodeSpan(span, touched, board, workingFolder);
+				return linkCodeSpan(span, touched, board);
 			}
 
 			if (beadWord !== undefined) {return beadLinkIn(match, board);}
@@ -262,7 +300,7 @@ const linkLine = (line: string, board: Board): string => {
 			}
 
 			if (path.includes("/") || path.includes(".")) {
-				const url = fileUrlFor(path, workingFolder, suffix);
+				const url = fileUrlFor(path, board, suffix);
 
 				if (url) {return `[${path}${suffix}](<${url}>)${trailingDots}`;}
 			}
@@ -309,7 +347,7 @@ const linkMarkdown = (markdown: string, board: Board): string => {
 };
 
 export default function beadLinks(pi: ExtensionAPI): void {
-	const board: Board = { repo: "", port: DEFAULT_PORT, ids: new Set() };
+	const board: Board = { repo: "", port: DEFAULT_PORT, ids: new Set(), gitRoot: undefined };
 
 	const refresh = async (cwd: string): Promise<void> => {
 		const listed = await listIds(cwd);
@@ -320,6 +358,8 @@ export default function beadLinks(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
 		board.repo = ctx.cwd;
 		board.port = boardPort();
+		// Found once per session: a relative path is read from the repository root first.
+		board.gitRoot = await findGitRoot(ctx.cwd);
 		await refresh(ctx.cwd);
 	});
 	// A turn may create Beads with a tool call, so the ids are reloaded after each turn,

@@ -139,10 +139,10 @@ async function loadExtension(): Promise<Seam> {
 	};
 }
 
-/** The extension with a session already started in the workspace's repo, its ids loaded. */
-async function startSession(workspace: Workspace): Promise<Seam> {
+/** The extension with a session already started in `cwd`, its ids loaded when it can. */
+async function startSessionIn(cwd: string): Promise<Seam> {
 	const seam = await loadExtension();
-	await seam.fire("session_start", workspace.dir);
+	await seam.fire("session_start", cwd);
 
 	return seam;
 }
@@ -153,9 +153,16 @@ async function renderReply(
 	markdown: string,
 	context: MarkdownTransformContext = assistant,
 ): Promise<string> {
-	const { transform } = await startSession(workspace);
+	const { transform } = await startSessionIn(workspace.dir);
 
 	return transform(markdown, context);
+}
+
+/** An assistant reply after a session started in `cwd`. */
+async function renderReplyFrom(cwd: string, markdown: string): Promise<string> {
+	const seam = await startSessionIn(cwd);
+
+	return seam.transform(markdown, assistant);
 }
 
 type PiOutput = { status: number | null; stdout: string; stderr: string };
@@ -357,7 +364,7 @@ test("a Bead created during one turn becomes a link in the next turn's reply", a
 
 	try {
 		bead(workspace, "fac-abc", "epic");
-		const seam = await startSession(workspace);
+		const seam = await startSessionIn(workspace.dir);
 		bead(workspace, "fac-abc.2");
 		await seam.fire("turn_end", workspace.dir);
 		assert.equal(
@@ -866,5 +873,86 @@ test("an absolute path and a ~ path become links to the file as written", async 
 		else {process.env.HOME = originalHome;}
 
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a path written from the repository root links to that file when pi was started in a subfolder", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+		const subfolder = path.join(workspace.dir, "notes");
+		fs.mkdirSync(subfolder, { recursive: true });
+		assert.equal(
+			await renderReplyFrom(subfolder, "See docs/plan.md for details."),
+			`See ${fileLink("docs/plan.md", path.join(workspace.dir, "docs", "plan.md"))} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a path that exists only relative to the working folder still links when pi was started in a subfolder", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		const subfolder = path.join(workspace.dir, "notes");
+		fs.mkdirSync(path.join(subfolder, "drafts"), { recursive: true });
+		fs.writeFileSync(path.join(subfolder, "drafts", "local.md"), "# Local\n");
+		assert.equal(
+			await renderReplyFrom(subfolder, "See drafts/local.md for details."),
+			`See ${fileLink("drafts/local.md", path.join(subfolder, "drafts", "local.md"))} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("when a path resolves from both the repository root and the working folder, the repository-root file wins", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Root plan\n");
+		const subfolder = path.join(workspace.dir, "notes");
+		fs.mkdirSync(path.join(subfolder, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(subfolder, "docs", "plan.md"), "# Subfolder plan\n");
+		assert.equal(
+			await renderReplyFrom(subfolder, "See docs/plan.md for details."),
+			`See ${fileLink("docs/plan.md", path.join(workspace.dir, "docs", "plan.md"))} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a bare name that resolves in neither the repository root nor the working folder stays plain text", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+		const subfolder = path.join(workspace.dir, "notes");
+		fs.mkdirSync(subfolder, { recursive: true });
+		const reply = "See plan.md for details.";
+		assert.equal(await renderReplyFrom(subfolder, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("outside a git repository, a path resolves against the working folder alone, with no error", async () => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bead-links-plain-")));
+
+	try {
+		fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(dir, "docs", "plan.md"), "# Plan\n");
+		assert.equal(
+			await renderReplyFrom(dir, "See docs/plan.md for details."),
+			`See ${fileLink("docs/plan.md", path.join(dir, "docs", "plan.md"))} for details.`,
+		);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
