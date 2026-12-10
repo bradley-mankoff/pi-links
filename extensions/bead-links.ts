@@ -1,26 +1,37 @@
 /**
- * bead-links: turns each real Bead id in the model's replies into a link to that Bead on
- * the board, so a Ctrl-click opens it beside the conversation (fac-qpv.7.1).
+ * pi-links: turns each real Bead id and each existing file path in the model's replies into
+ * a link, so a Ctrl-click opens it beside the conversation (fac-qpv.7.1). One markdown
+ * transformer walks each reply once, so neither recogniser can link inside the other's
+ * output.
  *
- * The link is http://127.0.0.1:<port>/#/board?issue=<id>&workspace=<repo path>: the board
+ * A Bead link is http://127.0.0.1:<port>/#/board?issue=<id>&workspace=<repo path>: the board
  * otherwise looks the id up in whichever project it last showed, so the workspace names the
  * session's repo and the link works whatever the board was showing. The port comes from
- * `BEADS_BOARD_PORT`, and is 3917 without one.
+ * `BEADS_BOARD_PORT`, and is 3917 without one. An id becomes a link only when it exists in
+ * the session's repo: the extension loads the ids with `bd list --all --brief --json
+ * --limit 0` at session start and again after each turn, so a word that looks like an id,
+ * such as beads-ui, stays plain. The limit is 0 because bd's default answer is the first 50
+ * Beads, and a project with more would leave its later ids plain.
  *
- * An id becomes a link only when it exists in the session's repo: the extension loads the
- * ids with `bd list --all --brief --json --limit 0` at session start and again after each
- * turn, so a word that looks like an id, such as beads-ui, stays plain. The limit is 0
- * because bd's default answer is the first 50 Beads, and a project with more would leave
- * its later ids plain. Fenced code blocks, existing links and URLs are left as they are. A
- * code span is left as it is too, unless it holds only a known id: that id is linked with its
- * code styling kept, so `fac-abc` in backticks becomes a clickable `fac-abc`.
+ * A file link's target is the file's absolute file:// address, with the path shown as the
+ * model wrote it. This is the contract herdr-click-open at
+ * ~/Developer/projects/herdr-click-open opens on Ctrl-click, rendering .md files, and the
+ * default app opens on a plain click. A path becomes a file link only when it names an
+ * existing file: a bare word holding a / or a ., or a code span holding only a path. A relative path resolves against
+ * the session's working folder; an absolute path and a path under ~ resolve as written. A
+ * trailing :42, :42:5 or :42-50 becomes #L42 or #L42C5 on the address. This behaviour moves
+ * here from the loose file-links.ts, whose paths were resolved against pi's process folder;
+ * the session's working folder is the folder a reply is written in, so it is the base here.
  *
- * The link is a markdown link `[<id>](<url>)` handed to pi through its markdown transformer,
- * so pi's renderer draws the id alone, clickable, and the reply text pi keeps for the model
- * never holds a link. Writing the terminal's own escapes into the reply looked right in
- * print mode, which passes the text through, but pi's TUI stripped them, leaving the URL in
- * the conversation (pi-links-gzj). It follows the work Mac's file-links.ts, which links file
- * paths in replies the same way.
+ * Fenced code blocks, existing links, autolinks and URLs are kept as written. A code span is
+ * left as it is too, unless it holds only a known id or only a path: that word is linked
+ * with its code styling kept, so `fac-abc` in backticks becomes a clickable `fac-abc`.
+ *
+ * The links are markdown links handed to pi through its markdown transformer, so pi's
+ * renderer draws the word alone, clickable, and the reply text pi keeps for the model never
+ * holds a link. Writing the terminal's own escapes into the reply looked right in print
+ * mode, which passes the text through, but pi's TUI stripped them, leaving the URL in the
+ * conversation (pi-links-gzj).
  *
  * Each `$` before a digit is written `\$` first. The pi version the Factory pins (pi-tui 1.3.0)
  * reads a `$` with no closing `$` as the start of a formula when the rest of the paragraph has
@@ -31,6 +42,10 @@
  * swallows the links after it on 1.7.0, and that belongs to pi upstream.
  */
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const DEFAULT_PORT = 3917;
@@ -96,50 +111,166 @@ const linkTo = (shown: string, id: string, board: Board): string => `[${shown}](
 /** Existing links, autolinks and URLs, which a reply keeps as written. */
 const LINK_OR_URL = /\[[^\]\n]*\]\([^)\n]*\)|<[^>\s]+>|\b[a-z][\w+.-]*:\/\/\S+/;
 
-/** A code span: a reply keeps it as written, except one holding only a known id. */
+/** A code span: a reply keeps it as written, except one holding only a known id or only a path. */
 const CODE_SPAN = /`[^`\n]+`/;
 
-/** The pattern of a Bead id, which a plain word and a code span's whole content must both match. */
+/** The pattern of a Bead id, which a code span's whole content must match to be linked as a Bead. */
 const ID_PATTERN = String.raw`[a-z][\w.-]*\w`;
 const WHOLE_ID = new RegExp(`^${ID_PATTERN}$`, "i");
 
 /**
- * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
- * code spans, then a whole word that may be a Bead id. A sentence's trailing dot is not
- * part of the word, so "fac-abc.1." links the id and keeps the dot.
+ * Today's Bead matching, kept exactly as it was before file paths joined the pass: a word
+ * starting where the character before it is not a word character, a dot or a hyphen. Keeping
+ * that lookbehind here, rather than the path pass's wider one, is what lets the Bead
+ * recogniser still find an id inside a word the path recogniser has consumed, such as
+ * fac-abc/fac-def or @fac-abc.
  */
-const KEPT_OR_WORD = new RegExp(
-	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w.-])(${ID_PATTERN})`,
+const BEAD_WORD = new RegExp(`(?<![\\w.-])(${ID_PATTERN})`, "gi");
+
+/**
+ * The Bead recogniser, as its own function beside the path recogniser (`fileUrlFor`): the
+ * text with each known Bead id in it linked to the board, and everything else as written.
+ * A caller decides when Bead matching may run; this decides only where the ids are.
+ */
+const beadLinkIn = (text: string, board: Board): string =>
+	text.replaceAll(BEAD_WORD, (match: string, id: string | undefined) =>
+		id !== undefined && board.ids.has(id) ? linkTo(id, id, board) : match,
+	);
+
+/**
+ * The pattern of a path as file-links.ts read one: an optional ~, ./ or ../ or / lead, then
+ * word characters joined by /. A bare word must also hold a / or a . to be tried as a path,
+ * so every plain word is not looked up on disk.
+ */
+const PATH_PATTERN = String.raw`(?:~|\.{1,2})?\/?[\w.@+-]+(?:\/[\w.@+-]+)*`;
+
+/** A line suffix after a path: :42, :42:5 or :42-50. */
+const LINE_PATTERN = String.raw`(?::\d+(?:[:-]\d+)?)?`;
+
+/** A whole code-span content that is one path with an optional line suffix. */
+const WHOLE_PATH = new RegExp(`^(${PATH_PATTERN})${LINE_PATTERN}$`);
+
+/**
+ * The absolute file:// address a written path names, resolved against the session's working
+ * folder unless it is absolute or under ~, with its line suffix (:42, :42:5 or :42-50) as a
+ * #L42 or #L42C5 fragment, or undefined when it names no existing file (a folder included).
+ */
+const fileUrlFor = (written: string, workingFolder: string, suffix = ""): string | undefined => {
+	const absolute = written.startsWith("~/")
+		? resolve(homedir(), written.slice(2))
+		: isAbsolute(written)
+			? written
+			: resolve(workingFolder, written);
+
+	try {
+		if (!statSync(absolute).isFile()) {return undefined;}
+	} catch {
+		return undefined;
+	}
+
+	const lineSuffix = /^:(\d+)(?::(\d+))?/.exec(suffix);
+	const fragment = lineSuffix ? `#L${lineSuffix[1]}${lineSuffix[2] ? `C${lineSuffix[2]}` : ""}` : "";
+
+	return pathToFileURL(absolute).href + fragment;
+};
+
+/**
+ * Leftmost alternative wins: existing links, autolinks and URLs are kept as written, then
+ * code spans, then a whole word that may be a Bead id or a path, then a word matched as a
+ * Bead id alone. The path alternative's wider lookbehind keeps a path from starting inside
+ * another word or path, and the later Bead alternative, with today's narrower lookbehind,
+ * rescues an id the path pattern cannot start at, such as the fac-abc in ~~fac-abc~~: no
+ * match can start at either tilde (the first has no word character after it, the second is
+ * behind a tilde), so the id is found at the f. Listing the path first keeps file links
+ * ahead where both could start. A sentence's trailing dot is not part of the link, so
+ * "fac-abc.1." and "see notes.md." link the word and keep the dot, handled in linkLine.
+ */
+const KEPT_CODE_OR_WORD = new RegExp(
+	`(${LINK_OR_URL.source})|(${CODE_SPAN.source})|(?<![\\w/.~@+-])(${PATH_PATTERN})${LINE_PATTERN}|(?<![\\w.-])(${ID_PATTERN})`,
 	"gi",
 );
 
 /**
- * Replaces one match of KEPT_OR_WORD. A code span holding only a known id becomes a link around
- * the span, `[`fac-abc`](<url>)`. A span with a backtick touching it, such as the inner pair of
- * ``fac-abc``, is kept, so the link never lands inside a longer run of backticks.
+ * One code span matched in a reply: linked as a Bead when it holds only a known id, as a file
+ * when it holds only a path to an existing file, and kept as written otherwise, including
+ * when a backtick touches it (see `linkLine`).
  */
-const linkLine = (line: string, board: Board): string =>
-	line.replaceAll(
-		KEPT_OR_WORD,
+const linkCodeSpan = (span: string, touched: boolean, board: Board, workingFolder: string): string => {
+	if (touched) {return span;}
+
+	const content = span.slice(1, -1);
+
+	if (WHOLE_ID.test(content) && beadLinkIn(content, board) !== content) {
+		return linkTo(span, content, board);
+	}
+
+	const pathMatch = WHOLE_PATH.exec(content);
+	const url = pathMatch && fileUrlFor(pathMatch[1], workingFolder, pathMatch[0].slice(pathMatch[1].length));
+
+	return url ? `[${span}](<${url}>)` : span;
+};
+
+/**
+ * Replaces one match of KEPT_CODE_OR_WORD. A code span holding only a known id becomes a Bead
+ * link around the span, `[`fac-abc`](<url>)`; a span holding only a path to an existing file
+ * becomes a file link the same way. A span with a backtick touching it, such as the inner
+ * pair of ``fac-abc``, is kept, so the link never lands inside a longer run of backticks. A
+ * bare word is linked as a known Bead id first, so fac-abc.1 keeps its board link even though
+ * it also reads as a path; otherwise it is linked as a file when it holds a / or a . and names
+ * an existing file, with any line suffix kept in the shown words and any trailing sentence
+ * dots kept outside the link. A word that is neither a known id as a whole nor an existing
+ * file falls back to the Bead recogniser inside it, with today's matching, so fac-abc/fac-def,
+ * fac-abc:42, fac-abc-, @fac-abc and /fac-abc link their ids as they did before file paths
+ * joined the pass. The file check runs before that fallback, so a file link still takes
+ * priority and neither kind of link lands inside the other. A word matched by the Bead
+ * alternative alone (a tilde case the path pattern cannot start at, such as
+ * ~~fac-abc~~) goes straight to that same Bead recogniser.
+ */
+const linkLine = (line: string, board: Board): string => {
+	const workingFolder = board.repo || process.cwd();
+
+	return line.replaceAll(
+		KEPT_CODE_OR_WORD,
 		(
 			match,
 			kept: string | undefined,
 			span: string | undefined,
 			word: string | undefined,
+			beadWord: string | undefined,
 			offset: number,
 		) => {
 			if (kept !== undefined) {return match;}
 
 			if (span !== undefined) {
-				const id = span.slice(1, -1);
 				const touched = line[offset - 1] === "`" || line[offset + match.length] === "`";
 
-				return WHOLE_ID.test(id) && board.ids.has(id) && !touched ? linkTo(span, id, board) : match;
+				return linkCodeSpan(span, touched, board, workingFolder);
 			}
 
-			return word && board.ids.has(word) ? linkTo(word, word, board) : match;
+			if (beadWord !== undefined) {return beadLinkIn(match, board);}
+
+			if (word === undefined) {return match;}
+
+			const path = word.replace(/\.+$/, "");
+			const trailingDots = word.slice(path.length);
+			const suffix = match.slice(word.length);
+
+			if (!suffix && WHOLE_ID.test(path)) {
+				const linked = beadLinkIn(path, board);
+
+				if (linked !== path) {return `${linked}${trailingDots}`;}
+			}
+
+			if (path.includes("/") || path.includes(".")) {
+				const url = fileUrlFor(path, workingFolder, suffix);
+
+				if (url) {return `[${path}${suffix}](<${url}>)${trailingDots}`;}
+			}
+
+			return beadLinkIn(match, board);
 		},
 	);
+};
 
 /**
  * A `$` before a digit, which pi-tui 1.3.0 may read as a formula. Code spans, existing links,
@@ -156,7 +287,7 @@ const escapeDollars = (line: string): string =>
 
 /**
  * Every line outside a fenced code block, with its dollar amounts escaped and its Bead ids
- * linked; the fences themselves and their lines are kept.
+ * and file paths linked; the fences themselves and their lines are kept.
  */
 const linkMarkdown = (markdown: string, board: Board): string => {
 	let fence: string | undefined;

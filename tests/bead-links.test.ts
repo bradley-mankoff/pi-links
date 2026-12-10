@@ -209,6 +209,14 @@ const link = (id: string, repoPath: string, port = 3917): string => `[${id}](<${
 const codeLink = (id: string, repoPath: string, port = 3917): string =>
 	`[\`${id}\`](<${board(id, repoPath, port)}>)`;
 
+/** The markdown link pi's renderer draws as the written path alone, pointing at the file's absolute file:// address. */
+const fileLink = (shown: string, absolutePath: string, fragment = ""): string =>
+	`[${shown}](<file://${absolutePath}${fragment}>)`;
+
+/** The same file link around the path's code span, so the path is drawn in code styling and clickable. */
+const codeFileLink = (written: string, absolutePath: string, fragment = ""): string =>
+	fileLink(`\`${written}\``, absolutePath, fragment);
+
 /** The theme pi-tui draws a reply with, standing in for its MarkdownTheme. */
 type PiTuiTheme = Record<string, ((text: string) => string) | undefined>;
 
@@ -636,6 +644,227 @@ test("a known Bead id inside a longer run of backticks stays as written, so the 
 		const reply = "Quote ``fac-abc`` as is.";
 		assert.equal(await renderReply(workspace, reply), reply);
 	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("Bead ids either side of a slash both link, as they did before file paths joined the pass", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc", "epic");
+		bead(workspace, "fac-def");
+		assert.equal(
+			await renderReply(workspace, "See fac-abc/fac-def today."),
+			`See ${link("fac-abc", workspace.dir)}/${link("fac-def", workspace.dir)} today.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Bead id before a :42 still links as a Bead, with the :42 left as plain text", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc");
+		assert.equal(
+			await renderReply(workspace, "See fac-abc:42 today."),
+			`See ${link("fac-abc", workspace.dir)}:42 today.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Bead id followed by a hyphen, joined by a plus, or preceded by @ or / still links as a Bead", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc", "epic");
+		bead(workspace, "fac-def");
+		const abc = link("fac-abc", workspace.dir);
+		const def = link("fac-def", workspace.dir);
+		assert.equal(
+			await renderReply(workspace, "fac-abc-, fac-abc+fac-def, /fac-abc and @fac-abc."),
+			`${abc}-, ${abc}+${def}, /${abc} and @${abc}.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Bead id after a tilde, as in strikethrough, still links as a Bead", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc", "epic");
+		bead(workspace, "fac-abc.1");
+		bead(workspace, "fac-def");
+		const abc = link("fac-abc", workspace.dir);
+		assert.equal(
+			await renderReply(workspace, "See ~~fac-abc~~ today."),
+			`See ~~${abc}~~ today.`,
+		);
+		assert.equal(
+			await renderReply(workspace, "x~fac-abc and fac-def~fac-abc.1 today."),
+			`x~${abc} and ${link("fac-def", workspace.dir)}~${link("fac-abc.1", workspace.dir)} today.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("an existing file's bare path in an assistant reply becomes a link to its absolute file:// address, shown as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+		assert.equal(
+			await renderReply(workspace, "See docs/plan.md for details."),
+			`See ${fileLink("docs/plan.md", path.join(workspace.dir, "docs", "plan.md"))} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("an existing file's path as a whole code span becomes a link to its absolute file:// address, shown as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+		assert.equal(
+			await renderReply(workspace, "The plan is `docs/plan.md` today."),
+			`The plan is ${codeFileLink("docs/plan.md", path.join(workspace.dir, "docs", "plan.md"))} today.`,
+		);
+		assert.equal(
+			await renderReply(workspace, "The plan is `docs/plan.md` for the user.", fromTheUser),
+			"The plan is `docs/plan.md` for the user.",
+			"the user's words are not linked",
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a trailing :42, :42:5 or :42-50 becomes #L42 or #L42C5 on the file address, shown as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.writeFileSync(path.join(workspace.dir, "notes.md"), "# Notes\n");
+		const absolute = path.join(workspace.dir, "notes.md");
+		assert.equal(
+			await renderReply(workspace, "See notes.md:42 for details."),
+			`See ${fileLink("notes.md:42", absolute, "#L42")} for details.`,
+		);
+		assert.equal(
+			await renderReply(workspace, "See notes.md:42:5 for details."),
+			`See ${fileLink("notes.md:42:5", absolute, "#L42C5")} for details.`,
+		);
+		assert.equal(
+			await renderReply(workspace, "See notes.md:42-50 for details."),
+			`See ${fileLink("notes.md:42-50", absolute, "#L42")} for details.`,
+		);
+		assert.equal(
+			await renderReply(workspace, "See `notes.md:42` for details."),
+			`See ${codeFileLink("notes.md:42", absolute, "#L42")} for details.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a trailing sentence dot stays outside a file link", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.writeFileSync(path.join(workspace.dir, "notes.md"), "# Notes\n");
+		assert.equal(
+			await renderReply(workspace, "See notes.md."),
+			`See ${fileLink("notes.md", path.join(workspace.dir, "notes.md"))}.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a path that names no existing file, or a folder, stays plain text", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "guides.dir"), { recursive: true });
+		const reply = "See docs/missing.md and guides.dir today.";
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a file path in a fenced block, a web link, an autolink and a URL stays as written", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+
+		const reply = [
+			"```text",
+			"docs/plan.md",
+			"```",
+			"",
+			"[the plan](https://example.com/plan.md) stays a link.",
+			"<https://example.com/docs/plan.md> stays an autolink.",
+			"https://example.com/docs/plan.md stays a URL.",
+			"Run `cat docs/plan.md` stays a code span.",
+		].join("\n");
+
+		assert.equal(await renderReply(workspace, reply), reply);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("a Bead id and a file path on the same line both link, and neither link lands inside the other", async () => {
+	const workspace = makeWorkspace();
+
+	try {
+		bead(workspace, "fac-abc");
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+		assert.equal(
+			await renderReply(workspace, "Bead fac-abc and docs/plan.md are ready."),
+			`Bead ${link("fac-abc", workspace.dir)} and ${fileLink("docs/plan.md", path.join(workspace.dir, "docs", "plan.md"))} are ready.`,
+		);
+	} finally {
+		fs.rmSync(workspace.dir, { recursive: true, force: true });
+	}
+});
+
+test("an absolute path and a ~ path become links to the file as written", async () => {
+	const workspace = makeWorkspace();
+	const originalHome = process.env.HOME;
+
+	try {
+		fs.mkdirSync(path.join(workspace.dir, "docs"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.dir, "docs", "plan.md"), "# Plan\n");
+		fs.writeFileSync(path.join(workspace.home, "notes.md"), "# Notes\n");
+		process.env.HOME = workspace.home;
+		const absolute = path.join(workspace.dir, "docs", "plan.md");
+		assert.equal(
+			await renderReply(workspace, `See ${absolute} today.`),
+			`See ${fileLink(absolute, absolute)} today.`,
+		);
+		assert.equal(
+			await renderReply(workspace, "See ~/notes.md today."),
+			`See ${fileLink("~/notes.md", path.join(workspace.home, "notes.md"))} today.`,
+		);
+	} finally {
+		if (originalHome === undefined) {delete process.env.HOME;}
+		else {process.env.HOME = originalHome;}
+
 		fs.rmSync(workspace.dir, { recursive: true, force: true });
 	}
 });
