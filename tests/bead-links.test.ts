@@ -453,7 +453,7 @@ test("the system prompt the model receives holds the path guideline, on every tu
 		const systemPrompts = loggedRequests(workspace).map((request) => request.systemPrompt);
 
 		const guideline =
-			"When you name a file, write its path from the repository root (for example docs/plan.md), or its full path when it is outside the repository, as plain text or in backticks. Never give a file's bare name alone, and do not wrap a path in a Markdown link.";
+			"When you name a file, every time you name it, write its path from the repository root (for example docs/plan.md), or its full path when it is outside the repository, as plain text or in backticks. Never give a file's bare name alone, not even when referring again to a file you already named by its path, and not even for a file at the repository root, where you must write ./ plus the name (for example ./README.md) or its full path. Do not wrap a path in a Markdown link.";
 
 		assert.equal(systemPrompts.length, 2, "both prompts reached the model");
 

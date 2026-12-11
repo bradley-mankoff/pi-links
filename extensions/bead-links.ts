@@ -71,10 +71,12 @@ const DEFAULT_PORT = 3917;
 /**
  * The path guideline added to every session's system prompt: how the model is to name a
  * file so the path this linker resolves is the path it writes. The wording is the starting
- * text from pi-links-age.1.4; pi-links-age.1.5 tightens it by measurement.
+ * text from pi-links-age.1.4, tightened by the measurement in pi-links-age.1.5 (counts on
+ * that Bead): the shipped text left a file at the repository root written by its bare name
+ * and a file referred to again by its shorthand, so the tightened text names both cases.
  */
 const PATH_GUIDELINE =
-	"When you name a file, write its path from the repository root (for example docs/plan.md), or its full path when it is outside the repository, as plain text or in backticks. Never give a file's bare name alone, and do not wrap a path in a Markdown link.";
+	"When you name a file, every time you name it, write its path from the repository root (for example docs/plan.md), or its full path when it is outside the repository, as plain text or in backticks. Never give a file's bare name alone, not even when referring again to a file you already named by its path, and not even for a file at the repository root, where you must write ./ plus the name (for example ./README.md) or its full path. Do not wrap a path in a Markdown link.";
 
 /** The board's port: `BEADS_BOARD_PORT` when it holds a usable port, and 3917 otherwise. */
 const boardPort = (): number => {
