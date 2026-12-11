@@ -1,7 +1,7 @@
 {
   "name": "pi-links",
   "version": "0.1.0",
-  "description": "Links in pi replies: each real Bead id becomes a terminal link to that Bead on the Beads board.",
+  "description": "Links in pi replies: each real Bead id becomes a terminal link to that Bead on the Beads board, and each existing file path becomes a file:// link to that file.",
   "license": "MIT",
   "type": "module",
   "keywords": [

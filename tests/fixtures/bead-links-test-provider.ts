@@ -7,12 +7,13 @@
  * BEAD_LINKS_TEST_REPLY: the text of every reply.
  * BEAD_LINKS_TEST_CREATE: a Bead id to create on the first request, or empty.
  * BEAD_LINKS_TEST_LOG: one JSON object a line per request, with the text of each message
- * the request carried, so a test can see what the model was sent.
+ * the request carried and the system prompt the model received, so a test can see what
+ * the model was sent.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getSystemMessageText } from "@earendil-works/pi-ai";
 import type { Api, AssistantMessage, Message, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 
 const api = "bead-links-test";
@@ -73,7 +74,10 @@ const textOf = (message: Message): string => {
 const streamSimple = (requested: Model<Api>, context: TranscriptContext, _options?: SimpleStreamOptions) => {
 	appendFileSync(
 		log,
-		`${JSON.stringify({ messages: context.messages.map(textOf) })}\n`,
+		`${JSON.stringify({
+			messages: context.messages.map(textOf),
+			systemPrompt: context.messages.flatMap((entry) => (entry.role === "system" ? [getSystemMessageText(entry)] : [])).join("\n\n"),
+		})}\n`,
 	);
 
 	if (firstRequest && createId) {
